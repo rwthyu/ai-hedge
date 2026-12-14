@@ -1,0 +1,145 @@
+from __future__ import annotations
+
+import numpy as np
+import pandas as pd
+
+from app.schemas.models import IndicatorFiltersConfig, TechnicalSnapshot
+
+
+def compute_indicators_df(
+    df: pd.DataFrame,
+    benchmark_df: pd.DataFrame | None = None,
+    ema_fast: int = 20,
+    ema_slow: int = 50,
+    atr_period: int = 14,
+) -> pd.DataFrame:
+    """Deterministic pure pandas/numpy technical indicator computation."""
+    out = df.copy()
+    close = out["close"].astype(float)
+    high = out["high"].astype(float)
+    low = out["low"].astype(float)
+    volume = out["volume"].astype(float)
+
+    out["ma20"] = close.rolling(20, min_periods=1).mean()
+    out["ma60"] = close.rolling(60, min_periods=1).mean()
+    out["ema20"] = close.ewm(span=ema_fast, adjust=False).mean()
+    out["ema50"] = close.ewm(span=ema_slow, adjust=False).mean()
+    out["ema200"] = close.ewm(span=200, adjust=False).mean()
+
+    # RSI(14) Wilder smoothing
+    delta = close.diff()
+    gain = delta.clip(lower=0.0)
+    loss = (-delta).clip(lower=0.0)
+    avg_gain = gain.ewm(alpha=1.0 / 14.0, min_periods=14, adjust=False).mean()
+    avg_loss = loss.ewm(alpha=1.0 / 14.0, min_periods=14, adjust=False).mean()
+    rs = avg_gain / avg_loss.replace(0.0, np.nan)
+    out["rsi14"] = (100.0 - (100.0 / (1.0 + rs))).fillna(50.0)
+
+    # MACD(12, 26, 9)
+    ema12 = close.ewm(span=12, adjust=False).mean()
+    ema26 = close.ewm(span=26, adjust=False).mean()
+    out["macd"] = ema12 - ema26
+    out["macd_signal"] = out["macd"].ewm(span=9, adjust=False).mean()
+    out["macd_hist"] = out["macd"] - out["macd_signal"]
+
+    # ATR(14) & ADX(14)
+    prev_close = close.shift(1)
+    tr = pd.concat(
+        [
+            high - low,
+            (high - prev_close).abs(),
+            (low - prev_close).abs(),
+        ],
+        axis=1,
+    ).max(axis=1)
+    out["atr14"] = tr.ewm(alpha=1.0 / atr_period, min_periods=atr_period, adjust=False).mean().bfill()
+
+    up_move = high.diff()
+    down_move = -low.diff()
+    plus_dm = np.where((up_move > down_move) & (up_move > 0), up_move, 0.0)
+    minus_dm = np.where((down_move > up_move) & (down_move > 0), down_move, 0.0)
+    plus_di = 100.0 * pd.Series(plus_dm, index=out.index).ewm(alpha=1.0 / 14.0, adjust=False).mean() / out["atr14"].replace(0.0, np.nan)
+    minus_di = 100.0 * pd.Series(minus_dm, index=out.index).ewm(alpha=1.0 / 14.0, adjust=False).mean() / out["atr14"].replace(0.0, np.nan)
+    dx = 100.0 * (plus_di - minus_di).abs() / (plus_di + minus_di).replace(0.0, np.nan)
+    out["adx14"] = dx.ewm(alpha=1.0 / 14.0, adjust=False).mean().fillna(20.0)
+
+    # Volume ratio & OBV slope
+    vol_ma20 = volume.rolling(20, min_periods=1).mean().replace(0.0, np.nan)
+    out["volume_ratio_20d"] = (volume / vol_ma20).fillna(1.0)
+    direction = np.sign(close.diff().fillna(0.0))
+    obv = (direction * volume).cumsum()
+    obv_base = obv.shift(10).abs().replace(0.0, np.nan)
+    out["obv_slope_10d"] = ((obv - obv.shift(10)) / obv_base).fillna(0.0).clip(-5.0, 5.0)
+
+    # Distance to MA20
+    out["dist_to_ma20_pct"] = ((close - out["ma20"]) / out["ma20"].replace(0.0, np.nan)).fillna(0.0)
+
+    # Relative strength vs benchmark over 20 trading days
+    sym_ret_20 = close.pct_change(20).fillna(0.0)
+    if benchmark_df is not None and len(benchmark_df) >= 21:
+        bench_close = benchmark_df["close"].reindex(out.index, method="ffill").bfill()
+        bench_ret_20 = bench_close.pct_change(20).fillna(0.0)
+        out["rs_vs_benchmark_20d"] = sym_ret_20 - bench_ret_20
+    else:
+        out["rs_vs_benchmark_20d"] = sym_ret_20
+
+    return out
+
+
+def build_technical_snapshot(
+    symbol: str,
+    df: pd.DataFrame,
+    filters: IndicatorFiltersConfig,
+    benchmark_df: pd.DataFrame | None = None,
+    atr_period: int = 14,
+) -> TechnicalSnapshot:
+    ind = compute_indicators_df(
+        df,
+        benchmark_df=benchmark_df,
+        ema_fast=filters.ema_fast,
+        ema_slow=filters.ema_slow,
+        atr_period=atr_period,
+    )
+    row = ind.iloc[-1]
+    as_of = str(ind.index[-1])[:10]
+
+    close = float(row["close"])
+    ema50 = float(row["ema50"])
+    rsi14 = float(row["rsi14"])
+    adx14 = float(row["adx14"])
+    vol_ratio = float(row["volume_ratio_20d"])
+    atr14 = float(row["atr14"])
+
+    reasons: list[str] = []
+    if filters.require_above_ema50 and close < ema50:
+        reasons.append(f"收盘价 ${close:.2f} 低于 EMA{filters.ema_slow} (${ema50:.2f})")
+    if not (filters.rsi_min <= rsi14 <= filters.rsi_max):
+        reasons.append(f"RSI(14)={rsi14:.1f} 不在 [{filters.rsi_min}, {filters.rsi_max}] 区间")
+    if adx14 < filters.min_adx:
+        reasons.append(f"ADX(14)={adx14:.1f} < 最小趋势强度 {filters.min_adx}")
+    if vol_ratio < filters.min_volume_ratio:
+        reasons.append(f"20日量比 {vol_ratio:.2f} < 门槛 {filters.min_volume_ratio}")
+
+    return TechnicalSnapshot(
+        symbol=symbol,
+        as_of=as_of,
+        close=round(close, 4),
+        ma20=round(float(row["ma20"]), 4),
+        ma60=round(float(row["ma60"]), 4),
+        ema20=round(float(row["ema20"]), 4),
+        ema50=round(ema50, 4),
+        ema200=round(float(row["ema200"]), 4),
+        rsi14=round(rsi14, 2),
+        macd=round(float(row["macd"]), 4),
+        macd_signal=round(float(row["macd_signal"]), 4),
+        macd_hist=round(float(row["macd_hist"]), 4),
+        adx14=round(adx14, 2),
+        atr14=round(atr14, 4),
+        atr_pct=round(atr14 / close if close > 0 else 0.0, 4),
+        volume_ratio_20d=round(vol_ratio, 3),
+        obv_slope_10d=round(float(row["obv_slope_10d"]), 4),
+        rs_vs_benchmark_20d=round(float(row["rs_vs_benchmark_20d"]), 4),
+        dist_to_ma20_pct=round(float(row["dist_to_ma20_pct"]), 4),
+        passed_filters=len(reasons) == 0,
+        filter_reasons=reasons,
+    )

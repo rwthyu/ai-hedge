@@ -1,0 +1,54 @@
+from fastapi.testclient import TestClient
+
+from app.main import create_app
+
+
+def test_api_config_hot_update_scan_backtest_and_execution(tmp_path):
+    app = create_app(
+        config_path=tmp_path / "strategy_config.yaml",
+        db_path=tmp_path / "test.db",
+        cache_dir=tmp_path / "cache",
+        data_mode="synthetic",
+    )
+    client = TestClient(app)
+
+    assert client.get("/api/health").status_code == 200
+
+    # 1. GET & PUT /api/config dynamically updating stock/ETF universe and thresholds
+    cfg = client.get("/api/config").json()
+    cfg["universe"]["stocks"] = ["AAPL", "MSFT", "NVDA"]
+    cfg["universe"]["etfs"] = ["SPY", "QQQ"]
+    cfg["pattern_matching"]["min_win_rate"] = 0.45
+    cfg["pattern_matching"]["min_expected_return"] = 0.0
+    cfg["indicator_filters"]["min_adx"] = 5.0
+    cfg["indicator_filters"]["min_volume_ratio"] = 0.2
+    cfg["intraday_timing"]["timeframe"] = "15m"
+    put_resp = client.put("/api/config", json=cfg)
+    assert put_resp.status_code == 200
+    assert put_resp.json()["universe"]["stocks"] == ["AAPL", "MSFT", "NVDA"]
+
+    # 2. Trigger full scan
+    scan_resp = client.post("/api/runs/scan")
+    assert scan_resp.status_code == 200
+    summary = scan_resp.json()
+    assert summary["universe_total"] == 5
+    assert summary["liquidity_passed"] == 5
+
+    # 3. Similarity & pullback endpoints
+    sim_resp = client.get("/api/similarity/AAPL")
+    assert sim_resp.status_code == 200
+    assert len(sim_resp.json()["matches"]) > 0
+
+    pb_resp = client.post("/api/rules/evaluate-pullback/AAPL")
+    assert pb_resp.status_code == 200
+    assert "pullback_report" in pb_resp.json()
+
+    # 4. Walk-forward strategy backtest
+    bt_resp = client.post("/api/runs/backtest?test_bars=150")
+    assert bt_resp.status_code == 200
+    assert len(bt_resp.json()["equity_curve"]) == 150
+
+    # 5. Circuit breaker toggle
+    cb_resp = client.post("/api/risk/circuit-breaker", json={"halted": True})
+    assert cb_resp.status_code == 200
+    assert cb_resp.json()["circuit_breaker_level"] == "manual_halt"

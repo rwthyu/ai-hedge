@@ -1,0 +1,117 @@
+import pytest
+
+from app.core.alpaca_broker import BrokerError, TradingBroker
+from app.core.data_loader import generate_synthetic_daily_ohlcv, generate_synthetic_intraday_ohlcv
+from app.core.intraday_timing import (
+    calculate_position_size,
+    compute_hybrid_initial_stop,
+    evaluate_position_lifecycle,
+)
+from app.schemas.models import (
+    AssetMetadata,
+    IntradayTimingConfig,
+    PositionState,
+    RiskExecutionConfig,
+)
+from app.storage.database import StorageDB
+
+
+def test_hybrid_initial_stop_is_strictly_clamped_within_atr_bounds():
+    daily = generate_synthetic_daily_ohlcv("AAPL", bars=250)
+    intraday = generate_synthetic_intraday_ohlcv("AAPL", daily, timeframe="15m")
+    timing = IntradayTimingConfig(min_stop_atr_mult=1.0, max_stop_atr_mult=2.5)
+    entry = 200.0
+    atr = 4.0
+
+    # Force a super tight swing low -> must clamp to >= 1.0 * ATR
+    intraday["low"] = 199.5
+    stop_tight = compute_hybrid_initial_stop(entry, atr, intraday, timing)
+    assert abs((entry - stop_tight) - 4.0) < 0.05
+
+    # Force a super wide swing low -> must clamp to <= 2.5 * ATR
+    intraday["low"] = 160.0
+    stop_wide = compute_hybrid_initial_stop(entry, atr, intraday, timing)
+    assert abs((entry - stop_wide) - 10.0) < 0.05
+
+
+def test_three_stage_lifecycle_breakeven_scaleout_and_earnings_exit():
+    timing = IntradayTimingConfig()
+    stock_meta = AssetMetadata(symbol="NVDA", asset_type="stock", days_to_earnings=15)
+    pos = PositionState(
+        symbol="NVDA",
+        asset_type="stock",
+        qty=100,
+        base_qty=100,
+        avg_entry_price=100.0,
+        current_price=100.0,
+        initial_stop_price=95.0,
+        current_stop_price=95.0,
+        one_r=5.0,
+        unrealized_pnl=0.0,
+        unrealized_r=0.0,
+        stage="initial",
+        highest_price_since_entry=100.0,
+        entry_date="2026-11-01",
+        hold_days=3,
+    )
+
+    # Stage 1: +1.0R ($105) -> moves stop to breakeven ($100)
+    r1 = evaluate_position_lifecycle(pos, current_price=105.0, daily_atr=3.0, metadata=stock_meta, timing_cfg=timing)
+    assert r1["position"].stage == "breakeven"
+    assert r1["position"].current_stop_price == 100.0
+
+    # Stage 2: +2.0R ($110) -> scale out 50% + Chandelier 2.5*ATR trailing stop
+    r2 = evaluate_position_lifecycle(
+        r1["position"], current_price=110.0, daily_atr=3.0, metadata=stock_meta, timing_cfg=timing
+    )
+    assert r2["position"].stage == "scaled_trailing"
+    assert any(a["action"] == "scale_out" and a["qty"] == 50 for a in r2["actions"])
+    assert r2["position"].current_stop_price >= 102.5  # 110 - 2.5*3 = 102.5
+
+    # Dead-money 10d time stop (< +0.5R)
+    dead_pos = pos.model_copy(update={"hold_days": 10})
+    r_dead = evaluate_position_lifecycle(
+        dead_pos, current_price=101.0, daily_atr=3.0, metadata=stock_meta, timing_cfg=timing
+    )
+    assert any(a["action"] == "close_all" and "时间止损" in a["reason"] for a in r_dead["actions"])
+
+    # Pre-earnings exit for stock (< +2R) vs exemption for ETF
+    earn_stock = AssetMetadata(symbol="NVDA", asset_type="stock", days_to_earnings=1)
+    r_earn = evaluate_position_lifecycle(
+        pos, current_price=104.0, daily_atr=3.0, metadata=earn_stock, timing_cfg=timing
+    )
+    assert any(a["action"] == "close_all" and "财报" in a["reason"] for a in r_earn["actions"])
+
+    etf_meta = AssetMetadata(symbol="SPY", asset_type="etf", days_to_earnings=None)
+    r_etf = evaluate_position_lifecycle(
+        pos, current_price=104.0, daily_atr=3.0, metadata=etf_meta, timing_cfg=timing
+    )
+    assert not any(a["action"] == "close_all" for a in r_etf["actions"])
+
+
+def test_tiered_circuit_breaker_and_duplicate_order_protection(tmp_path):
+    db = StorageDB(db_path=tmp_path / "test.db")
+    broker = TradingBroker(db=db, initial_cash=100_000.0)
+    risk_cfg = RiskExecutionConfig()
+
+    # Valid entry + duplicate prevention
+    shares, _, _ = calculate_position_size(100_000.0, 100.0, 95.0, risk_cfg)
+    assert shares == 150  # capped by 15% ($15,000 / $100 = 150) < risk cap (200)
+
+    order, pos = broker.submit_entry_order("AAPL", "stock", 100, 100.0, 95.0, risk_cfg)
+    assert order.status == "filled_paper"
+    with pytest.raises(BrokerError, match="重复"):
+        broker.submit_entry_order("AAPL", "stock", 50, 100.0, 95.0, risk_cfg)
+
+    # Level 1 daily loss (-3.5%) freezes new entries
+    broker.update_account_metrics(daily_pnl_pct_override=-0.035)
+    assert broker.get_risk_status(risk_cfg).circuit_breaker_level == "level1_daily_freeze"
+    with pytest.raises(BrokerError, match="熔断"):
+        broker.submit_entry_order("MSFT", "stock", 50, 200.0, 190.0, risk_cfg)
+
+    # Level 2 portfolio drawdown (-11%) tightens open stops to 1.5x ATR
+    broker.update_account_metrics(daily_pnl_pct_override=0.0, equity_override=89_000.0)
+    assert broker.get_risk_status(risk_cfg).circuit_breaker_level == "level2_drawdown_tighten"
+    tight_orders = broker.enforce_level2_stop_tightening(risk_cfg, atr_by_symbol={"AAPL": 2.0})
+    assert len(tight_orders) == 1
+    assert tight_orders[0].stop_price == 97.0  # 100 - 1.5*2.0
