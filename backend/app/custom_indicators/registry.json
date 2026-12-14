@@ -4,5 +4,11 @@
     "name": "双均线动量金叉 (示例公式)",
     "description": "类富途/TradingView公式示例：计算 EMA(8)-EMA(21) 动量差与信号线，支持画副图并输出 buy/sell/hold 买卖信号。",
     "enabled": true
+  },
+  "qqe_mod": {
+    "id": "qqe_mod",
+    "name": "QQE MOD (双QQE+布林过滤)",
+    "description": "TradingView 经典 QQE MOD 指标：Primary QQE (6,5,3.0) 结合 Bollinger(50,0.35) 过滤 Secondary QQE (6,5,1.61) 动量柱，青色多头/玫红空头共振信号。",
+    "enabled": true
   }
 }

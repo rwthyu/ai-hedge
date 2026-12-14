@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Literal
@@ -236,6 +237,7 @@ class MarketDataLoader:
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         self.mode = (mode or os.getenv("MARKET_DATA_MODE", "auto")).lower()
         self.last_source: str = "synthetic"
+        self._metadata_cache: dict[str, tuple[float, AssetMetadata]] = {}
 
     def get_active_universe(self, cfg: StrategyConfigModel) -> list[tuple[str, Literal["stock", "etf"]]]:
         items: list[tuple[str, Literal["stock", "etf"]]] = [(s, "stock") for s in cfg.universe.stocks]
@@ -400,10 +402,39 @@ class MarketDataLoader:
         avg_vol = float(recent["volume"].mean()) if len(recent) else 0.0
         avg_dollar_vol = float((recent["close"] * recent["volume"]).mean()) if len(recent) else 0.0
         last_close = float(daily_df["close"].iloc[-1]) if len(daily_df) else 0.0
+        latest_vol = float(daily_df["volume"].iloc[-1]) if len(daily_df) else 0.0
+        latest_dollar_vol = latest_vol * last_close
+        w52_df = daily_df.tail(252)
+        w52_high = float(w52_df["high"].max()) if len(w52_df) else None
+        w52_low = float(w52_df["low"].min()) if len(w52_df) else None
 
         if self.mode in ("auto", "live"):
-            live_meta = self._fetch_yfinance_metadata(symbol, asset_type, avg_vol, avg_dollar_vol, last_close)
+            cached = self._metadata_cache.get(symbol)
+            now_ts = time.monotonic()
+            if cached and (now_ts - cached[0]) < 600.0:
+                meta_cached = cached[1]
+                return meta_cached.model_copy(
+                    update={
+                        "avg_daily_volume_20d": avg_vol,
+                        "avg_dollar_volume_20d": avg_dollar_vol,
+                        "last_close": last_close,
+                        "latest_volume": meta_cached.latest_volume or latest_vol,
+                        "latest_dollar_volume": meta_cached.latest_dollar_volume or latest_dollar_vol,
+                    }
+                )
+            live_meta = self._fetch_yfinance_metadata(
+                symbol,
+                asset_type,
+                avg_vol,
+                avg_dollar_vol,
+                last_close,
+                latest_vol=latest_vol,
+                latest_dollar_vol=latest_dollar_vol,
+                w52_high=w52_high,
+                w52_low=w52_low,
+            )
             if live_meta is not None:
+                self._metadata_cache[symbol] = (now_ts, live_meta)
                 return live_meta
 
         ref = BUILTIN_METADATA.get(symbol, {})
@@ -426,6 +457,7 @@ class MarketDataLoader:
             forward_pe=None if asset_type == "etf" else float(ref.get("fpe", 21.0)),
             pb_ratio=None if asset_type == "etf" else float(ref.get("pb", 6.5)),
             ps_ratio=None if asset_type == "etf" else float(ref.get("ps", 5.2)),
+            dividend_yield=float(ref["div_y"]) if ref.get("div_y") is not None else None,
             revenue_growth=None if asset_type == "etf" else float(ref.get("rev_g", 0.14)),
             roe=None if asset_type == "etf" else float(ref.get("roe", 0.24)),
             next_earnings_date=next_earn,
@@ -433,6 +465,11 @@ class MarketDataLoader:
             avg_daily_volume_20d=avg_vol,
             avg_dollar_volume_20d=avg_dollar_vol,
             last_close=last_close,
+            week52_high=w52_high,
+            week52_low=w52_low,
+            turnover_rate=None,
+            latest_volume=latest_vol,
+            latest_dollar_volume=latest_dollar_vol,
         )
 
     def load_news_events(self, symbol: str, asset_type: Literal["stock", "etf"]) -> list[NewsEvent]:
@@ -511,6 +548,10 @@ class MarketDataLoader:
         avg_vol: float,
         avg_dollar_vol: float,
         last_close: float,
+        latest_vol: float = 0.0,
+        latest_dollar_vol: float = 0.0,
+        w52_high: float | None = None,
+        w52_low: float | None = None,
     ) -> AssetMetadata | None:
         try:
             import yfinance as yf
@@ -521,6 +562,24 @@ class MarketDataLoader:
             detected_type: Literal["stock", "etf"] = (
                 "etf" if str(info.get("quoteType", "")).upper() == "ETF" else asset_type
             )
+            raw_dy = info.get("dividendYield")
+            if raw_dy is not None:
+                dividend_yield: float | None = float(raw_dy) / 100.0
+            elif info.get("yield") is not None:
+                dividend_yield = float(info["yield"])
+            elif info.get("trailingAnnualDividendYield") is not None:
+                dividend_yield = float(info["trailingAnnualDividendYield"])
+            else:
+                dividend_yield = None
+            shares_out = info.get("sharesOutstanding")
+            vol_val = info.get("regularMarketVolume") or info.get("volume") or latest_vol
+            vol_float = float(vol_val) if vol_val is not None else latest_vol
+            dollar_vol_val = vol_float * last_close if last_close > 0 else latest_dollar_vol
+            turnover_rate = (
+                (vol_float / float(shares_out))
+                if (detected_type != "etf" and shares_out and float(shares_out) > 0 and vol_float > 0)
+                else None
+            )
             return AssetMetadata(
                 symbol=symbol,
                 asset_type=detected_type,
@@ -529,15 +588,21 @@ class MarketDataLoader:
                 market_cap_usd=None if detected_type == "etf" else info.get("marketCap"),
                 aum_usd=info.get("totalAssets") if detected_type == "etf" else None,
                 expense_ratio=info.get("annualReportExpenseRatio") if detected_type == "etf" else None,
-                pe_ratio=None if detected_type == "etf" else info.get("trailingPE"),
+                pe_ratio=info.get("trailingPE"),
                 forward_pe=None if detected_type == "etf" else info.get("forwardPE"),
                 pb_ratio=None if detected_type == "etf" else info.get("priceToBook"),
                 ps_ratio=None if detected_type == "etf" else info.get("priceToSalesTrailing12Months"),
+                dividend_yield=dividend_yield,
                 revenue_growth=None if detected_type == "etf" else info.get("revenueGrowth"),
                 roe=None if detected_type == "etf" else info.get("returnOnEquity"),
                 avg_daily_volume_20d=avg_vol,
                 avg_dollar_volume_20d=avg_dollar_vol,
                 last_close=last_close,
+                week52_high=info.get("fiftyTwoWeekHigh") or w52_high,
+                week52_low=info.get("fiftyTwoWeekLow") or w52_low,
+                turnover_rate=turnover_rate,
+                latest_volume=vol_float,
+                latest_dollar_volume=dollar_vol_val,
             )
         except Exception:
             return None

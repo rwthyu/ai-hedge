@@ -18,6 +18,10 @@ universe:
   - ABNB
   - CRM
   - SNOW
+  - HD
+  - GE
+  - V
+  - PG
   etfs:
   - SPY
   - QQQ

@@ -62,12 +62,55 @@ def compute_indicators_df(
     rs = avg_gain / avg_loss.replace(0.0, np.nan)
     out["rsi14"] = (100.0 - (100.0 / (1.0 + rs))).fillna(50.0)
 
-    # MACD(12, 26, 9)
+    # MACD(12, 26, 9) + MACD2双叉 (4-color hist, 零下二金, MACD+KDJ共振金叉)
     ema12 = close.ewm(span=12, adjust=False).mean()
     ema26 = close.ewm(span=26, adjust=False).mean()
     out["macd"] = ema12 - ema26
     out["macd_signal"] = out["macd"].ewm(span=9, adjust=False).mean()
     out["macd_hist"] = out["macd"] - out["macd_signal"]
+    out["macd2"] = 2.0 * out["macd_hist"]
+
+    dif = out["macd"]
+    dea = out["macd_signal"]
+    cross_dif_dea = (dif > dea) & (dif.shift(1) <= dea.shift(1))
+
+    # JCCOUNT := COUNT(CROSS(DIF,DEA), BARSLAST(DEA>=0))
+    jccount_arr = np.zeros(len(out), dtype=int)
+    dea_arr = dea.to_numpy(dtype=float)
+    cross_arr = cross_dif_dea.fillna(False).to_numpy(dtype=bool)
+    cnt = 0
+    for i in range(len(out)):
+        if dea_arr[i] >= 0.0:
+            cnt = 0
+        else:
+            if cross_arr[i]:
+                cnt += 1
+        jccount_arr[i] = cnt
+    jccount_s = pd.Series(jccount_arr, index=out.index)
+    out["macd_second_gold_cross"] = (
+        cross_dif_dea
+        & (dea < 0.0)
+        & ((jccount_s == 2).rolling(21, min_periods=1).sum() == 1)
+    ).fillna(False)
+
+    cross_k_d = (out["kdj_k"] > out["kdj_d"]) & (out["kdj_k"].shift(1) <= out["kdj_d"].shift(1))
+    cross_j_d = (out["kdj_j"] > out["kdj_d"]) & (out["kdj_j"].shift(1) <= out["kdj_d"].shift(1))
+    out["macd_kdj_gold_cross"] = (cross_dif_dea & cross_k_d & cross_j_d).fillna(False)
+
+    # 超卖超买 (N2=55 趋势1 + N3=21 RSI3 + 超卖/风险信号)
+    low55 = low.rolling(55, min_periods=1).min()
+    high55 = high.rolling(55, min_periods=1).max()
+    pos55 = (100.0 * (close - low55) / (high55 - low55).replace(0.0, np.nan)).fillna(50.0)
+    out["obos_trend"] = pos55.ewm(alpha=1.0 / 3.0, adjust=False).mean()
+
+    avg_gain21 = gain.ewm(alpha=1.0 / 21.0, adjust=False).mean()
+    avg_abs21 = delta.abs().ewm(alpha=1.0 / 21.0, adjust=False).mean()
+    out["obos_rsi21"] = (100.0 * avg_gain21 / avg_abs21.replace(0.0, np.nan)).fillna(50.0)
+
+    cross_up_20 = (out["obos_trend"] > 20.0) & (out["obos_trend"].shift(1) <= 20.0)
+    cross_dn_80 = (out["obos_trend"] < 80.0) & (out["obos_trend"].shift(1) >= 80.0)
+    out["obos_oversold_sig"] = (cross_up_20 & (close > out["ma10"])).fillna(False)
+    out["obos_risk_sig"] = cross_dn_80.fillna(False)
 
     # ATR(14) & ADX(14)
     prev_close = close.shift(1)

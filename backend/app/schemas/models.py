@@ -178,6 +178,7 @@ class AssetMetadata(BaseModel):
     forward_pe: float | None = None
     pb_ratio: float | None = None
     ps_ratio: float | None = None
+    dividend_yield: float | None = None
     revenue_growth: float | None = None
     roe: float | None = None
     next_earnings_date: str | None = None
@@ -185,6 +186,11 @@ class AssetMetadata(BaseModel):
     avg_daily_volume_20d: float = 0.0
     avg_dollar_volume_20d: float = 0.0
     last_close: float = 0.0
+    week52_high: float | None = None
+    week52_low: float | None = None
+    turnover_rate: float | None = None
+    latest_volume: float | None = None
+    latest_dollar_volume: float | None = None
 
 
 class NewsEvent(BaseModel):

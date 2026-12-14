@@ -1,15 +1,18 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   createChart,
+  createSeriesMarkers,
+  BaselineSeries,
   CandlestickSeries,
   LineSeries,
   HistogramSeries,
   ColorType,
   IChartApi,
   LogicalRange,
+  SeriesMarker,
   Time,
 } from 'lightweight-charts';
-import { Search, Plus, Trash2, RefreshCw, PanelRightClose, PanelRightOpen, Code2 } from 'lucide-react';
+import { Search, Plus, Trash2, RefreshCw, PanelRightClose, PanelRightOpen, Code2, CandlestickChart, Newspaper, MessageSquare, ExternalLink } from 'lucide-react';
 import { api, StrategyConfig } from '../services/api';
 
 interface Props {
@@ -42,7 +45,7 @@ type OverlayKey =
   | 'VWAP'
   | 'VOLUME';
 
-type SubIndicatorKey = 'MACD' | 'RSI' | 'KDJ' | 'ADX' | 'ATR' | 'OBV' | 'CCI';
+type SubIndicatorKey = 'MACD' | 'OBOS' | 'RSI' | 'KDJ' | 'ADX' | 'ATR' | 'OBV' | 'CCI';
 
 const OVERLAY_OPTIONS: { key: OverlayKey; label: string; color: string }[] = [
   { key: 'MA5', label: 'MA5', color: '#e2e8f0' },
@@ -59,7 +62,8 @@ const OVERLAY_OPTIONS: { key: OverlayKey; label: string; color: string }[] = [
 ];
 
 const SUB_INDICATOR_OPTIONS: { key: SubIndicatorKey; label: string; subtitle: string }[] = [
-  { key: 'MACD', label: 'MACD', subtitle: 'MACD (12, 26, 9) · 蓝线 DIF / 橙线 DEA / 红绿柱' },
+  { key: 'MACD', label: 'MACD2双叉', subtitle: 'MACD2双叉 (12, 26, 9) · 红线 DIF / 白线 DEA / 四色能量柱（红涨蓝缩绿跌紫弹）· 零下二金 & KDJ双金叉' },
+  { key: 'OBOS', label: '超卖超买', subtitle: '超卖超买 (55日趋势 + RSI21) · 趋势红强(>50)绿弱(<50) / 黄线RSI21红绿带 / 80超买·20超卖·信号标注' },
   { key: 'RSI', label: 'RSI(14)', subtitle: 'RSI (14) · 虚线 70 超买 / 30 超卖' },
   { key: 'KDJ', label: 'KDJ(9,3,3)', subtitle: 'KDJ (9, 3, 3) · 蓝 K / 橙 D / 紫 J' },
   { key: 'ADX', label: 'ADX(14)', subtitle: 'ADX (14) 趋势强度 · 虚线 25 强趋势阈值' },
@@ -182,11 +186,47 @@ const MiniIndexChart: React.FC<{
   );
 };
 
+const formatLargeUsd = (val?: number | null): string => {
+  if (val == null || !Number.isFinite(val)) return '--';
+  if (val >= 1e12) return `$${(val / 1e12).toFixed(2)}T`;
+  if (val >= 1e9) return `$${(val / 1e9).toFixed(2)}B`;
+  if (val >= 1e6) return `$${(val / 1e6).toFixed(1)}M`;
+  return `$${val.toLocaleString()}`;
+};
+
+const formatVolume = (val?: number | null): string => {
+  if (val == null || !Number.isFinite(val)) return '--';
+  if (val >= 1e9) return `${(val / 1e9).toFixed(2)}B`;
+  if (val >= 1e6) return `${(val / 1e6).toFixed(2)}M`;
+  if (val >= 1e3) return `${(val / 1e3).toFixed(1)}K`;
+  return `${Math.round(val)}`;
+};
+
+const formatCandleTime = (t: unknown): string => {
+  if (typeof t === 'number') {
+    const d = new Date(t * 1000);
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+  return typeof t === 'string' ? t : '';
+};
+
 export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSaveConfig }) => {
   const [indices, setIndices] = useState<any[]>([]);
   const [symbol, setSymbol] = useState<string>(initialSymbol || 'AAPL');
   const [interval, setIntervalOpt] = useState<IntervalOpt>('1D');
   const [chartPayload, setChartPayload] = useState<any>(null);
+  const [hoveredCandle, setHoveredCandle] = useState<any>(null);
+  const [activeTab, setActiveTab] = useState<'chart' | 'news' | 'forum'>('chart');
+  const [newsData, setNewsData] = useState<{ items: any[]; cached_at?: string } | null>(null);
+  const [newsLoading, setNewsLoading] = useState<boolean>(false);
+  const [forumData, setForumData] = useState<{ items: any[]; cached_at?: string; sort?: string } | null>(null);
+  const [forumLoading, setForumLoading] = useState<boolean>(false);
+  const [forumFilter, setForumFilter] = useState<string>('ALL');
+  const [forumSort, setForumSort] = useState<'hot' | 'new'>('hot');
+  const [newsVisibleCount, setNewsVisibleCount] = useState<number>(10);
+  const [forumVisibleCount, setForumVisibleCount] = useState<number>(10);
+  const [expandedCards, setExpandedCards] = useState<Record<string, boolean>>({});
   const [loading, setLoading] = useState(false);
 
   // Live auto-refresh state (default 30s)
@@ -452,8 +492,35 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
     return () => window.clearTimeout(timer);
   }, [query, showDropdown]);
 
+  useEffect(() => {
+    setNewsData(null);
+    setForumData(null);
+    setNewsVisibleCount(10);
+    setForumVisibleCount(10);
+    setExpandedCards({});
+  }, [symbol]);
+
+  useEffect(() => {
+    if (activeTab === 'news' && !newsData && !newsLoading) {
+      setNewsLoading(true);
+      api
+        .getMarketNews(symbol, false)
+        .then((res) => setNewsData(res))
+        .catch(() => setNewsData({ items: [] }))
+        .finally(() => setNewsLoading(false));
+    } else if (activeTab === 'forum' && !forumData && !forumLoading) {
+      setForumLoading(true);
+      api
+        .getMarketForum(symbol, false, forumSort)
+        .then((res) => setForumData(res))
+        .catch(() => setForumData({ items: [] }))
+        .finally(() => setForumLoading(false));
+    }
+  }, [activeTab, symbol, newsData, forumData, forumSort]);
+
   // Unified synchronized rendering of Main Candlestick + Customer-Selected Sub-Indicators
   useEffect(() => {
+    if (activeTab !== 'chart') return;
     const mainEl = mainChartRef.current;
     if (!mainEl || !chartPayload?.candles?.length) return;
 
@@ -500,6 +567,31 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
         close: c.close,
       })),
     );
+
+    const candleByTime = new Map<string, any>();
+    candles.forEach((c: any, idx: number) => {
+      const prevClose = idx > 0 ? candles[idx - 1].close : c.open;
+      const pct = prevClose > 0 ? ((c.close / prevClose - 1) * 100) : 0;
+      candleByTime.set(String(c.time), { ...c, pct });
+    });
+
+    mainChart.subscribeCrosshairMove((param) => {
+      if (!param.time || !param.seriesData || param.seriesData.size === 0) {
+        setHoveredCandle(null);
+        return;
+      }
+      const matched = candleByTime.get(String(param.time));
+      if (matched) {
+        setHoveredCandle(matched);
+      } else {
+        const bar = param.seriesData.get(candleSeries) as any;
+        if (bar && bar.open !== undefined) {
+          setHoveredCandle(bar);
+        } else {
+          setHoveredCandle(null);
+        }
+      }
+    });
 
     if (activeOverlays.includes('VOLUME')) {
       const volSeries = mainChart.addSeries(HistogramSeries, {
@@ -553,22 +645,150 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
     activeSubs.forEach((subKey) => {
       const el = subChartRefs.current[subKey];
       if (!el) return;
-      const chart = createChart(el, makeBaseOpts(el, subKey === 'MACD' ? 150 : 135));
+      const subH = subKey === 'MACD' ? 210 : subKey === 'OBOS' ? 195 : 145;
+      const chart = createChart(el, {
+        ...makeBaseOpts(el, subH),
+        rightPriceScale: {
+          borderColor: '#253047',
+          minimumWidth: 72,
+          scaleMargins: subKey === 'MACD' || subKey === 'OBOS' ? { top: 0.06, bottom: 0.06 } : { top: 0.12, bottom: 0.12 },
+        },
+      });
       activeCharts.push({ chart, el });
 
       if (subKey === 'MACD') {
-        const hist = chart.addSeries(HistogramSeries, {});
-        const dif = chart.addSeries(LineSeries, { color: '#3b82f6', lineWidth: 1 });
-        const dea = chart.addSeries(LineSeries, { color: '#f59e0b', lineWidth: 1 });
+        const hist = chart.addSeries(HistogramSeries, { title: 'MACD2' });
+        const dif = chart.addSeries(LineSeries, { color: '#ef4444', lineWidth: 2, title: 'DIF' });
+        const dea = chart.addSeries(LineSeries, { color: '#ffffff', lineWidth: 1, title: 'DEA' });
         hist.setData(
-          candles.map((c: any) => ({
-            time: c.time as Time,
-            value: c.macd_hist,
-            color: c.macd_hist >= 0 ? 'rgba(16,185,129,0.65)' : 'rgba(239,68,68,0.65)',
-          })),
+          candles.map((c: any, idx: number) => {
+            const v = c.macd2 !== undefined ? Number(c.macd2) : Number(c.macd_hist) * 2;
+            const prevC = idx > 0 ? candles[idx - 1] : c;
+            const prevV = prevC.macd2 !== undefined ? Number(prevC.macd2) : Number(prevC.macd_hist) * 2;
+            let color = '#dc2626';
+            if (v >= 0 && v >= prevV) {
+              color = '#dc2626'; // COLOR0000A5 (红柱放大)
+            } else if (v >= 0 && v < prevV) {
+              color = '#0078aa'; // COLORAA7800 (零上缩短)
+            } else if (v < 0 && v <= prevV) {
+              color = '#00a500'; // COLOR00A500 (绿柱放大)
+            } else {
+              color = '#c026d3'; // COLORA500A5 (零下缩短)
+            }
+            return {
+              time: c.time as Time,
+              value: v,
+              color,
+            };
+          }),
         );
         dif.setData(candles.map((c: any) => ({ time: c.time as Time, value: c.macd })));
         dea.setData(candles.map((c: any) => ({ time: c.time as Time, value: c.macd_signal })));
+
+        const macdMarkers: SeriesMarker<Time>[] = [];
+        candles.forEach((c: any) => {
+          if (c.macd_second_gold_cross) {
+            macdMarkers.push({
+              time: c.time as Time,
+              position: 'belowBar',
+              color: '#facc15',
+              shape: 'arrowUp',
+              text: '零下二金',
+            });
+          }
+          if (c.macd_kdj_gold_cross) {
+            macdMarkers.push({
+              time: c.time as Time,
+              position: 'aboveBar',
+              color: '#ffffff',
+              shape: 'circle',
+              text: '金叉',
+            });
+          }
+        });
+        if (macdMarkers.length > 0) {
+          createSeriesMarkers(dea, macdMarkers);
+        }
+      } else if (subKey === 'OBOS') {
+        const rsiBand = chart.addSeries(BaselineSeries, {
+          baseValue: { type: 'price', price: 50 },
+          topFillColor1: 'rgba(155, 50, 50, 0.55)',
+          topFillColor2: 'rgba(155, 50, 50, 0.12)',
+          bottomFillColor1: 'rgba(0, 100, 50, 0.12)',
+          bottomFillColor2: 'rgba(0, 100, 50, 0.55)',
+          topLineColor: '#facc15',
+          bottomLineColor: '#facc15',
+          lineWidth: 2,
+          title: 'RSI3(21)',
+        });
+        rsiBand.setData(
+          candles.map((c: any) => ({
+            time: c.time as Time,
+            value: Number(c.obos_rsi21 ?? 50),
+          })),
+        );
+
+        const trendLine = chart.addSeries(LineSeries, {
+          color: '#ef4444',
+          lineWidth: 2,
+          title: '趋势1',
+        });
+        trendLine.setData(
+          candles.map((c: any) => {
+            const v = Number(c.obos_trend ?? 50);
+            return {
+              time: c.time as Time,
+              value: v,
+              color: v >= 50 ? '#ef4444' : '#22c55e',
+            };
+          }),
+        );
+
+        const ob80 = chart.addSeries(LineSeries, {
+          color: 'rgba(250, 204, 21, 0.7)',
+          lineWidth: 1,
+          lineStyle: 2,
+          title: '超买80',
+        });
+        const mid50 = chart.addSeries(LineSeries, {
+          color: 'rgba(148, 163, 184, 0.45)',
+          lineWidth: 1,
+          lineStyle: 2,
+        });
+        const os20 = chart.addSeries(LineSeries, {
+          color: 'rgba(34, 197, 94, 0.7)',
+          lineWidth: 1,
+          lineStyle: 2,
+          title: '超卖20',
+        });
+        ob80.setData(candles.map((c: any) => ({ time: c.time as Time, value: 80 })));
+        mid50.setData(candles.map((c: any) => ({ time: c.time as Time, value: 50 })));
+        os20.setData(candles.map((c: any) => ({ time: c.time as Time, value: 20 })));
+
+        const obosMarkers: SeriesMarker<Time>[] = [];
+        candles.forEach((c: any) => {
+          if (c.obos_oversold_sig) {
+            obosMarkers.push({
+              time: c.time as Time,
+              position: 'belowBar',
+              color: '#facc15',
+              shape: 'arrowUp',
+              text: '超卖',
+            });
+          }
+          if (c.obos_risk_sig) {
+            obosMarkers.push({
+              time: c.time as Time,
+              position: 'aboveBar',
+              color: '#facc15',
+              shape: 'arrowDown',
+              text: '风险',
+            });
+          }
+        });
+        if (obosMarkers.length > 0) {
+          createSeriesMarkers(trendLine, obosMarkers);
+        }
       } else if (subKey === 'RSI') {
         const rsi = chart.addSeries(LineSeries, { color: '#a855f7', lineWidth: 2 });
         const ob = chart.addSeries(LineSeries, { color: 'rgba(239,68,68,0.45)', lineWidth: 1, lineStyle: 2 });
@@ -617,10 +837,16 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
           hs.setData(
             pdata.times.map((t: any, idx: number) => {
               const v = Number(pl.values[idx] ?? 0);
+              const barColor =
+                Array.isArray(pl.colors) && pl.colors[idx]
+                  ? pl.colors[idx]
+                  : v >= 0
+                    ? 'rgba(16,185,129,0.65)'
+                    : 'rgba(239,68,68,0.65)';
               return {
                 time: t as Time,
                 value: v,
-                color: v >= 0 ? 'rgba(16,185,129,0.65)' : 'rgba(239,68,68,0.65)',
+                color: barColor,
               };
             }),
           );
@@ -690,7 +916,7 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
       window.removeEventListener('resize', onResize);
       activeCharts.forEach(({ chart }) => chart.remove());
     };
-  }, [chartPayload, activeOverlays, activeSubs, activeCustomIds, customPlotData]);
+  }, [activeTab, chartPayload, activeOverlays, activeSubs, activeCustomIds, customPlotData]);
 
   const currentSym = (chartPayload?.symbol || symbol).toUpperCase();
   const isIndex = currentSym.startsWith('^');
@@ -878,6 +1104,95 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
                 {lastUpdated ? ` · 更新于 ${lastUpdated}` : ''}
               </div>
             </div>
+
+            {chartPayload?.fundamentals && !isIndex && (
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 14,
+                  flexWrap: 'wrap',
+                  background: 'rgba(15, 21, 35, 0.72)',
+                  border: '1px solid var(--border)',
+                  borderRadius: 8,
+                  padding: '6px 12px',
+                  fontSize: 12,
+                }}
+              >
+                <div>
+                  <span className="metric-label" style={{ marginRight: 5 }}>
+                    {chartPayload.asset_type === 'etf' ? '资产规模' : '总市值'}
+                  </span>
+                  <b>
+                    {formatLargeUsd(
+                      chartPayload.asset_type === 'etf'
+                        ? chartPayload.fundamentals.aum_usd
+                        : chartPayload.fundamentals.market_cap_usd,
+                    )}
+                  </b>
+                </div>
+                <div>
+                  <span className="metric-label" style={{ marginRight: 5 }}>PE</span>
+                  <b>
+                    {chartPayload.fundamentals.pe_ratio != null
+                      ? Number(chartPayload.fundamentals.pe_ratio).toFixed(2)
+                      : '--'}
+                  </b>
+                </div>
+                {chartPayload.asset_type !== 'etf' && (
+                  <div>
+                    <span className="metric-label" style={{ marginRight: 5 }}>PB</span>
+                    <b>
+                      {chartPayload.fundamentals.pb_ratio != null
+                        ? Number(chartPayload.fundamentals.pb_ratio).toFixed(2)
+                        : '--'}
+                    </b>
+                  </div>
+                )}
+                <div>
+                  <span className="metric-label" style={{ marginRight: 5 }}>股息率</span>
+                  <b>
+                    {chartPayload.fundamentals.dividend_yield != null
+                      ? `${(Number(chartPayload.fundamentals.dividend_yield) * 100).toFixed(2)}%`
+                      : '--'}
+                  </b>
+                </div>
+                {chartPayload.asset_type === 'etf' && chartPayload.fundamentals.expense_ratio != null && (
+                  <div>
+                    <span className="metric-label" style={{ marginRight: 5 }}>费率</span>
+                    <b>{(Number(chartPayload.fundamentals.expense_ratio) * 100).toFixed(2)}%</b>
+                  </div>
+                )}
+                {(chartPayload.fundamentals.week52_high != null || chartPayload.fundamentals.week52_low != null) && (
+                  <div>
+                    <span className="metric-label" style={{ marginRight: 5 }}>52周高/低</span>
+                    <b>
+                      ${chartPayload.fundamentals.week52_high != null ? Number(chartPayload.fundamentals.week52_high).toFixed(2) : '--'}
+                      {' / '}
+                      ${chartPayload.fundamentals.week52_low != null ? Number(chartPayload.fundamentals.week52_low).toFixed(2) : '--'}
+                    </b>
+                  </div>
+                )}
+                {chartPayload.asset_type !== 'etf' && (
+                  <div>
+                    <span className="metric-label" style={{ marginRight: 5 }}>换手率</span>
+                    <b>
+                      {chartPayload.fundamentals.turnover_rate != null
+                        ? `${(Number(chartPayload.fundamentals.turnover_rate) * 100).toFixed(2)}%`
+                        : '--'}
+                    </b>
+                  </div>
+                )}
+                <div>
+                  <span className="metric-label" style={{ marginRight: 5 }}>成交量</span>
+                  <b>{formatVolume(chartPayload.fundamentals.latest_volume)}</b>
+                </div>
+                <div>
+                  <span className="metric-label" style={{ marginRight: 5 }}>成交额</span>
+                  <b>{formatLargeUsd(chartPayload.fundamentals.latest_dollar_volume)}</b>
+                </div>
+              </div>
+            )}
           </div>
 
           <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
@@ -935,6 +1250,417 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
           </div>
         </div>
 
+        {/* Sub-Page Tab Bar: K线图 / 主流新闻 / 论坛热帖 */}
+        <div
+          style={{
+            display: 'flex',
+            gap: 8,
+            alignItems: 'center',
+            borderBottom: '1px solid var(--border)',
+            paddingBottom: 10,
+            marginBottom: 12,
+            flexWrap: 'wrap',
+          }}
+        >
+          <button
+            className={`btn ${activeTab === 'chart' ? 'btn-primary' : ''}`}
+            onClick={() => setActiveTab('chart')}
+            style={{ padding: '6px 14px', fontSize: 13 }}
+          >
+            <CandlestickChart size={14} /> K线图
+          </button>
+          <button
+            className={`btn ${activeTab === 'news' ? 'btn-primary' : ''}`}
+            onClick={() => setActiveTab('news')}
+            style={{ padding: '6px 14px', fontSize: 13 }}
+          >
+            <Newspaper size={14} /> 主流新闻 (Yahoo Finance / Bloomberg)
+          </button>
+          <button
+            className={`btn ${activeTab === 'forum' ? 'btn-primary' : ''}`}
+            onClick={() => setActiveTab('forum')}
+            style={{ padding: '6px 14px', fontSize: 13 }}
+          >
+            <MessageSquare size={14} /> 论坛热帖 (Seeking Alpha / 雪球 / 富途牛牛 / 老虎社区 / X)
+          </button>
+        </div>
+
+        {activeTab === 'news' && (
+          <div>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+              <div className="metric-label">
+                {currentSym} 主流财经新闻（来源：Yahoo Finance、Bloomberg、Reuters、CNBC · 英文内容已自动翻译为中文）
+                {newsData?.cached_at ? ` · 更新于 ${newsData.cached_at}` : ''}
+              </div>
+              <button
+                className="btn"
+                disabled={newsLoading}
+                onClick={() => {
+                  setNewsLoading(true);
+                  api
+                    .getMarketNews(symbol, true)
+                    .then((res) => setNewsData(res))
+                    .finally(() => setNewsLoading(false));
+                }}
+              >
+                <RefreshCw size={14} /> {newsLoading ? '翻译加载中...' : '刷新新闻'}
+              </button>
+            </div>
+            {newsLoading && !newsData ? (
+              <div className="metric-label" style={{ padding: 24, textAlign: 'center' }}>
+                正在拉取 {currentSym} 主流新闻并翻译为中文...
+              </div>
+            ) : (() => {
+              const allNews = newsData?.items || [];
+              const shownNews = allNews.slice(0, newsVisibleCount);
+              const hasMoreNews = newsVisibleCount < allNews.length;
+              return (
+                <div>
+                  <div
+                    onScroll={(e) => {
+                      const el = e.currentTarget;
+                      if (hasMoreNews && el.scrollTop + el.clientHeight >= el.scrollHeight - 40) {
+                        setNewsVisibleCount((c) => Math.min(allNews.length, c + 10));
+                      }
+                    }}
+                    style={{
+                      maxHeight: 680,
+                      overflowY: 'auto',
+                      paddingRight: 6,
+                    }}
+                  >
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(420px, 1fr))', gap: 12 }}>
+                      {shownNews.map((item, idx) => {
+                        const cardKey = `news_${idx}`;
+                        const fullSummary = item.summary_zh || item.summary || '';
+                        const isLong = fullSummary.length > 110;
+                        const isExpanded = Boolean(expandedCards[cardKey]);
+                        return (
+                          <div
+                            key={idx}
+                            style={{
+                              background: '#0f1523',
+                              border: '1px solid var(--border)',
+                              borderRadius: 10,
+                              padding: 14,
+                              display: 'flex',
+                              flexDirection: 'column',
+                              justifyContent: 'space-between',
+                              gap: 8,
+                            }}
+                          >
+                            <div>
+                              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 6 }}>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                                  <span className="badge badge-blue">{item.platform || item.publisher}</span>
+                                  {item.publisher && item.publisher !== item.platform && (
+                                    <span className="metric-label">{item.publisher}</span>
+                                  )}
+                                  {item.translated && <span className="badge badge-purple">已译中文</span>}
+                                </div>
+                                <span
+                                  className={`badge ${
+                                    item.sentiment_hint === 'positive'
+                                      ? 'badge-green'
+                                      : item.sentiment_hint === 'negative'
+                                        ? 'badge-red'
+                                        : 'badge-amber'
+                                  }`}
+                                >
+                                  {item.sentiment_hint === 'positive' ? '偏利多' : item.sentiment_hint === 'negative' ? '偏利空' : '中性'}
+                                </span>
+                              </div>
+                              <div style={{ fontSize: 14, fontWeight: 600, lineHeight: 1.45, color: '#f8fafc', marginBottom: 4 }}>
+                                {item.title_zh || item.title}
+                              </div>
+                              {item.translated && item.title && item.title_zh !== item.title && (
+                                <div className="metric-label" style={{ fontSize: 11, marginBottom: 6 }}>
+                                  原文：{item.title}
+                                </div>
+                              )}
+                              {fullSummary && (
+                                <div style={{ fontSize: 12, color: '#cbd5e1', lineHeight: 1.55 }}>
+                                  {isLong && !isExpanded ? `${fullSummary.slice(0, 110)}...` : fullSummary}
+                                  {isLong && (
+                                    <button
+                                      onClick={() => setExpandedCards((p) => ({ ...p, [cardKey]: !isExpanded }))}
+                                      style={{
+                                        background: 'none',
+                                        border: 'none',
+                                        color: '#60a5fa',
+                                        cursor: 'pointer',
+                                        fontSize: 12,
+                                        marginLeft: 6,
+                                        padding: 0,
+                                      }}
+                                    >
+                                      {isExpanded ? '收起' : '展开更多'}
+                                    </button>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 4 }}>
+                              <span className="metric-label">{item.published_at || ''}</span>
+                              {item.url && (
+                                <a
+                                  href={item.url}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  style={{ color: '#60a5fa', fontSize: 12, display: 'inline-flex', alignItems: 'center', gap: 4, textDecoration: 'none' }}
+                                >
+                                  查看原文 <ExternalLink size={12} />
+                                </a>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', gap: 12, marginTop: 12 }}>
+                    <span className="metric-label">
+                      已显示 {shownNews.length} / {allNews.length} 条新闻
+                    </span>
+                    {hasMoreNews && (
+                      <button
+                        className="btn"
+                        style={{ padding: '5px 14px', fontSize: 12 }}
+                        onClick={() => setNewsVisibleCount((c) => Math.min(allNews.length, c + 10))}
+                      >
+                        点击加载更多（还有 {allNews.length - shownNews.length} 条，也可滚动鼠标加载）
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
+          </div>
+        )}
+
+        {activeTab === 'forum' && (
+          <div>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, flexWrap: 'wrap', gap: 8 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <div
+                  style={{
+                    display: 'inline-flex',
+                    background: '#0f1523',
+                    border: '1px solid var(--border)',
+                    borderRadius: 999,
+                    padding: 3,
+                    gap: 3,
+                  }}
+                >
+                  {[
+                    { key: 'new' as const, label: '新帖' },
+                    { key: 'hot' as const, label: '热帖' },
+                  ].map((opt) => (
+                    <button
+                      key={opt.key}
+                      onClick={() => {
+                        if (forumSort === opt.key) return;
+                        setForumSort(opt.key);
+                        setForumLoading(true);
+                        api
+                          .getMarketForum(symbol, false, opt.key)
+                          .then((res) => setForumData(res))
+                          .catch(() => setForumData({ items: [] }))
+                          .finally(() => setForumLoading(false));
+                      }}
+                      style={{
+                        border: 'none',
+                        borderRadius: 999,
+                        padding: '4px 12px',
+                        fontSize: 12,
+                        fontWeight: 600,
+                        cursor: 'pointer',
+                        background: forumSort === opt.key ? 'rgba(59, 130, 246, 0.25)' : 'transparent',
+                        color: forumSort === opt.key ? '#60a5fa' : 'var(--text-muted)',
+                      }}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+                <span className="metric-label">
+                  {forumSort === 'new' ? '近30天按时间最新' : '近半年热门讨论'}（已过滤超1年旧帖）
+                </span>
+                {['ALL', 'Seeking Alpha', '雪球', '富途牛牛', '老虎社区', 'X (Twitter)'].map((pf) => (
+                  <button
+                    key={pf}
+                    className={`btn ${forumFilter === pf ? 'btn-primary' : ''}`}
+                    style={{ padding: '4px 10px', fontSize: 12 }}
+                    onClick={() => {
+                      setForumFilter(pf);
+                      setForumVisibleCount(10);
+                    }}
+                  >
+                    {pf === 'ALL' ? '全部平台' : pf}
+                  </button>
+                ))}
+              </div>
+              <button
+                className="btn"
+                disabled={forumLoading}
+                onClick={() => {
+                  setForumLoading(true);
+                  api
+                    .getMarketForum(symbol, true, forumSort)
+                    .then((res) => setForumData(res))
+                    .finally(() => setForumLoading(false));
+                }}
+              >
+                <RefreshCw size={14} /> {forumLoading ? '拉取翻译中...' : '刷新热帖'}
+              </button>
+            </div>
+            {forumLoading && !forumData ? (
+              <div className="metric-label" style={{ padding: 24, textAlign: 'center' }}>
+                正在聚合 Seeking Alpha、雪球、富途牛牛、老虎社区、X (Twitter) 讨论并翻译中文...
+              </div>
+            ) : (() => {
+              const allForum = (forumData?.items || []).filter(
+                (it) => forumFilter === 'ALL' || it.platform === forumFilter,
+              );
+              const shownForum = allForum.slice(0, forumVisibleCount);
+              const hasMoreForum = forumVisibleCount < allForum.length;
+              return (
+                <div>
+                  <div
+                    onScroll={(e) => {
+                      const el = e.currentTarget;
+                      if (hasMoreForum && el.scrollTop + el.clientHeight >= el.scrollHeight - 40) {
+                        setForumVisibleCount((c) => Math.min(allForum.length, c + 10));
+                      }
+                    }}
+                    style={{
+                      maxHeight: 680,
+                      overflowY: 'auto',
+                      paddingRight: 6,
+                    }}
+                  >
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(420px, 1fr))', gap: 12 }}>
+                      {shownForum.map((item, idx) => {
+                        const cardKey = `forum_${forumSort}_${idx}`;
+                        const fullSummary = item.summary_zh || item.summary || '';
+                        const isLong = fullSummary.length > 110;
+                        const isExpanded = Boolean(expandedCards[cardKey]);
+                        return (
+                          <div
+                            key={idx}
+                            style={{
+                              background: '#0f1523',
+                              border: '1px solid var(--border)',
+                              borderRadius: 10,
+                              padding: 14,
+                              display: 'flex',
+                              flexDirection: 'column',
+                              justifyContent: 'space-between',
+                              gap: 8,
+                            }}
+                          >
+                            <div>
+                              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 6 }}>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                                  <span
+                                    className={`badge ${
+                                      item.platform === '雪球'
+                                        ? 'badge-amber'
+                                        : item.platform === 'Seeking Alpha'
+                                          ? 'badge-green'
+                                          : item.platform === '富途牛牛'
+                                            ? 'badge-purple'
+                                            : item.platform === '老虎社区'
+                                              ? 'badge-red'
+                                              : 'badge-blue'
+                                    }`}
+                                  >
+                                    {item.platform}
+                                  </span>
+                                  {item.translated && <span className="badge badge-purple">已译中文</span>}
+                                </div>
+                                <span
+                                  className={`badge ${
+                                    item.sentiment_hint === 'positive'
+                                      ? 'badge-green'
+                                      : item.sentiment_hint === 'negative'
+                                        ? 'badge-red'
+                                        : 'badge-amber'
+                                  }`}
+                                >
+                                  {item.sentiment_hint === 'positive' ? '看多' : item.sentiment_hint === 'negative' ? '看空' : '讨论'}
+                                </span>
+                              </div>
+                              <div style={{ fontSize: 14, fontWeight: 600, lineHeight: 1.45, color: '#f8fafc', marginBottom: 4 }}>
+                                {item.title_zh || item.title}
+                              </div>
+                              {item.translated && item.title && item.title_zh !== item.title && (
+                                <div className="metric-label" style={{ fontSize: 11, marginBottom: 6 }}>
+                                  原文：{item.title}
+                                </div>
+                              )}
+                              {fullSummary && (
+                                <div style={{ fontSize: 12, color: '#cbd5e1', lineHeight: 1.55 }}>
+                                  {isLong && !isExpanded ? `${fullSummary.slice(0, 110)}...` : fullSummary}
+                                  {isLong && (
+                                    <button
+                                      onClick={() => setExpandedCards((p) => ({ ...p, [cardKey]: !isExpanded }))}
+                                      style={{
+                                        background: 'none',
+                                        border: 'none',
+                                        color: '#60a5fa',
+                                        cursor: 'pointer',
+                                        fontSize: 12,
+                                        marginLeft: 6,
+                                        padding: 0,
+                                      }}
+                                    >
+                                      {isExpanded ? '收起' : '展开更多'}
+                                    </button>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 4 }}>
+                              <span className="metric-label">{item.published_at || ''}</span>
+                              {item.url && (
+                                <a
+                                  href={item.url}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  style={{ color: '#60a5fa', fontSize: 12, display: 'inline-flex', alignItems: 'center', gap: 4, textDecoration: 'none' }}
+                                >
+                                  前往原帖 <ExternalLink size={12} />
+                                </a>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', gap: 12, marginTop: 12 }}>
+                    <span className="metric-label">
+                      已显示 {shownForum.length} / {allForum.length} 条讨论
+                    </span>
+                    {hasMoreForum && (
+                      <button
+                        className="btn"
+                        style={{ padding: '5px 14px', fontSize: 12 }}
+                        onClick={() => setForumVisibleCount((c) => Math.min(allForum.length, c + 10))}
+                      >
+                        点击加载更多（还有 {allForum.length - shownForum.length} 条，也可滚动鼠标加载）
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
+          </div>
+        )}
+
+        {activeTab === 'chart' && (
+          <>
         {/* Toolbar Row 2: Timeframe Selector (syncs BOTH Main + Top 3 Indices) */}
         <div style={{ display: 'flex', gap: 6, marginBottom: 10, flexWrap: 'wrap', alignItems: 'center' }}>
           <span className="metric-label" style={{ marginRight: 4 }}>周期联动：</span>
@@ -1102,8 +1828,77 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
         {/* Split Area: Left = Main Candlestick + Sub-Charts, Right = Stock/ETF Watchlist Pool */}
         <div style={{ display: 'flex', gap: 14, alignItems: 'flex-start' }}>
           <div style={{ flex: 1, minWidth: 0 }}>
-            {/* Main Candlestick Chart */}
-            <div ref={mainChartRef} style={{ width: '100%', height: 410 }} />
+            {/* Main Candlestick Chart + Floating OHLC Crosshair Legend */}
+            <div style={{ position: 'relative', width: '100%', height: 410 }}>
+              {(() => {
+                const candlesArr = chartPayload?.candles || [];
+                const latestBar = candlesArr.length > 0 ? candlesArr[candlesArr.length - 1] : null;
+                const prevBar = candlesArr.length > 1 ? candlesArr[candlesArr.length - 2] : latestBar;
+                const latestPct =
+                  latestBar && prevBar && prevBar.close > 0
+                    ? (latestBar.close / prevBar.close - 1) * 100
+                    : 0;
+                const bar = hoveredCandle || (latestBar ? { ...latestBar, pct: latestPct } : null);
+                if (!bar) return null;
+                const isUp = bar.close >= bar.open;
+                const valColor = isUp ? '#10b981' : '#ef4444';
+                return (
+                  <div
+                    style={{
+                      position: 'absolute',
+                      top: 8,
+                      left: 10,
+                      zIndex: 10,
+                      pointerEvents: 'none',
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 12,
+                      flexWrap: 'wrap',
+                      background: 'rgba(11, 16, 28, 0.78)',
+                      border: '1px solid rgba(37, 48, 71, 0.85)',
+                      borderRadius: 6,
+                      padding: '4px 10px',
+                      fontSize: 12,
+                      backdropFilter: 'blur(4px)',
+                    }}
+                  >
+                    <span style={{ color: '#94a3b8' }}>
+                      {hoveredCandle ? '' : '最新 '}
+                      {formatCandleTime(bar.time)}
+                    </span>
+                    <span>
+                      <span style={{ color: '#94a3b8', marginRight: 3 }}>开</span>
+                      <b style={{ color: valColor }}>{Number(bar.open).toFixed(2)}</b>
+                    </span>
+                    <span>
+                      <span style={{ color: '#94a3b8', marginRight: 3 }}>高</span>
+                      <b style={{ color: valColor }}>{Number(bar.high).toFixed(2)}</b>
+                    </span>
+                    <span>
+                      <span style={{ color: '#94a3b8', marginRight: 3 }}>低</span>
+                      <b style={{ color: valColor }}>{Number(bar.low).toFixed(2)}</b>
+                    </span>
+                    <span>
+                      <span style={{ color: '#94a3b8', marginRight: 3 }}>收</span>
+                      <b style={{ color: valColor }}>{Number(bar.close).toFixed(2)}</b>
+                    </span>
+                    {bar.pct !== undefined && (
+                      <span style={{ color: bar.pct >= 0 ? '#10b981' : '#ef4444', fontWeight: 600 }}>
+                        {bar.pct >= 0 ? '+' : ''}
+                        {Number(bar.pct).toFixed(2)}%
+                      </span>
+                    )}
+                    {bar.volume !== undefined && (
+                      <span>
+                        <span style={{ color: '#94a3b8', marginRight: 3 }}>量</span>
+                        <span style={{ color: '#cbd5e1' }}>{formatVolume(bar.volume)}</span>
+                      </span>
+                    )}
+                  </div>
+                );
+              })()}
+              <div ref={mainChartRef} style={{ width: '100%', height: 410 }} />
+            </div>
 
             {/* Dynamic Customer-Selected Sub-Charts (100% synced with Main Chart) */}
             {activeSubs.map((subKey) => {
@@ -1117,7 +1912,7 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
                     ref={(el) => {
                       subChartRefs.current[subKey] = el;
                     }}
-                    style={{ width: '100%', height: subKey === 'MACD' ? 150 : 135 }}
+                    style={{ width: '100%', height: subKey === 'MACD' ? 210 : subKey === 'OBOS' ? 195 : 145 }}
                   />
                 </div>
               );
@@ -1415,6 +2210,8 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
             );
           })()}
         </div>
+          </>
+        )}
       </div>
     </div>
   );

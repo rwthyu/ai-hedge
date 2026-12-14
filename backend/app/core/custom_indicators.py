@@ -326,14 +326,15 @@ class CustomIndicatorManager:
             if not isinstance(p, dict) or "values" not in p:
                 continue
             ptype = "histogram" if str(p.get("type", "line")).lower() == "histogram" else "line"
-            plots_out.append(
-                {
-                    "name": str(p.get("name", f"Series {idx + 1}")),
-                    "type": ptype,
-                    "color": str(p.get("color", "#38bdf8")),
-                    "values": _normalize_plot_values(p["values"], len(df)),
-                }
-            )
+            entry: dict[str, Any] = {
+                "name": str(p.get("name", f"Series {idx + 1}")),
+                "type": ptype,
+                "color": str(p.get("color", "#38bdf8")),
+                "values": _normalize_plot_values(p["values"], len(df)),
+            }
+            if isinstance(p.get("colors"), (list, tuple)):
+                entry["colors"] = [str(c) for c in p["colors"][: len(df)]]
+            plots_out.append(entry)
 
         return {
             "signal": signal,

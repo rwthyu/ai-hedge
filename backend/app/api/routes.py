@@ -333,6 +333,9 @@ def _df_to_chart_payload(df, is_intraday: bool) -> list[dict]:
                 "macd": round(float(r["macd"]), 4),
                 "macd_signal": round(float(r["macd_signal"]), 4),
                 "macd_hist": round(float(r["macd_hist"]), 4),
+                "macd2": round(float(r["macd2"]), 4),
+                "macd_second_gold_cross": bool(r.get("macd_second_gold_cross", False)),
+                "macd_kdj_gold_cross": bool(r.get("macd_kdj_gold_cross", False)),
                 "rsi14": round(float(r["rsi14"]), 2),
                 "adx14": round(float(r["adx14"]), 2),
                 "atr14": round(float(r["atr14"]), 4),
@@ -341,6 +344,10 @@ def _df_to_chart_payload(df, is_intraday: bool) -> list[dict]:
                 "kdj_j": round(float(r["kdj_j"]), 2),
                 "obv": round(float(r["obv"]), 2),
                 "cci20": round(float(r["cci20"]), 2),
+                "obos_trend": round(float(r["obos_trend"]), 2),
+                "obos_rsi21": round(float(r["obos_rsi21"]), 2),
+                "obos_oversold_sig": bool(r.get("obos_oversold_sig", False)),
+                "obos_risk_sig": bool(r.get("obos_risk_sig", False)),
             }
         )
     return rows
@@ -400,18 +407,37 @@ def get_market_candles(
     is_intraday = interval in ("15m", "30m", "1H")
     candles = _df_to_chart_payload(df, is_intraday=is_intraday)
 
-    # Resolve full company name & asset type
+    # Resolve full company name, asset type & fundamentals
     asset_type: Literal["stock", "etf"] = "etf" if sym in cfg.universe.etfs else "stock"
     ref = BUILTIN_METADATA.get(sym)
-    if ref:
+    fundamentals: dict | None = None
+    if sym.startswith("^") and ref:
         name = str(ref.get("name", sym))
         asset_type = ref.get("type", asset_type)
         sector = str(ref.get("sector", ""))
     else:
-        meta = loader.load_metadata(sym, asset_type, loader.load_daily_ohlcv(sym, years=1))
-        name = meta.name or sym
-        asset_type = meta.asset_type
-        sector = meta.sector
+        daily_df = df if interval == "1D" else loader.load_daily_ohlcv(sym, years=1)
+        meta = loader.load_metadata(sym, asset_type, daily_df)
+        name = (ref.get("name") if ref else None) or meta.name or sym
+        asset_type = (ref.get("type") if ref else None) or meta.asset_type
+        sector = meta.sector or (str(ref.get("sector", "")) if ref else "")
+        fundamentals = {
+            "market_cap_usd": meta.market_cap_usd,
+            "aum_usd": meta.aum_usd,
+            "pe_ratio": meta.pe_ratio,
+            "forward_pe": meta.forward_pe,
+            "pb_ratio": meta.pb_ratio,
+            "ps_ratio": meta.ps_ratio,
+            "dividend_yield": meta.dividend_yield,
+            "roe": meta.roe,
+            "revenue_growth": meta.revenue_growth,
+            "expense_ratio": meta.expense_ratio,
+            "week52_high": meta.week52_high,
+            "week52_low": meta.week52_low,
+            "turnover_rate": meta.turnover_rate,
+            "latest_volume": meta.latest_volume,
+            "latest_dollar_volume": meta.latest_dollar_volume,
+        }
 
     last = candles[-1] if candles else None
     prev = candles[-2] if len(candles) >= 2 else last
@@ -430,6 +456,7 @@ def get_market_candles(
         "is_intraday": is_intraday,
         "last_close": last["close"] if last else 0.0,
         "change_pct": change_pct,
+        "fundamentals": fundamentals,
         "candles": candles,
     }
 
@@ -438,6 +465,27 @@ def get_market_candles(
 def search_market_tickers(request: Request, q: str = Query("")):
     loader = request.app.state.data_loader
     return {"results": loader.search_tickers(q, limit=12)}
+
+
+@router.get("/market/news/{symbol}")
+def get_market_news(symbol: str, request: Request, refresh: bool = Query(False)):
+    from app.core.intel_feed import get_symbol_news
+
+    loader = request.app.state.data_loader
+    return get_symbol_news(symbol, mode=loader.mode, refresh=refresh)
+
+
+@router.get("/market/forum/{symbol}")
+def get_market_forum(
+    symbol: str,
+    request: Request,
+    refresh: bool = Query(False),
+    sort: Literal["hot", "new"] = Query("hot"),
+):
+    from app.core.intel_feed import get_symbol_forum
+
+    loader = request.app.state.data_loader
+    return get_symbol_forum(symbol, mode=loader.mode, refresh=refresh, sort=sort)
 
 
 # ---------------------------------------------------------------------------

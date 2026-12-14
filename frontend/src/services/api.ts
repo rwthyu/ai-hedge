@@ -197,6 +197,14 @@ export const api = {
     req<any>(
       `/api/market/candles/${encodeURIComponent(symbol)}?interval=${encodeURIComponent(interval)}&refresh=${refresh}`,
     ),
+  getMarketNews: (symbol: string, refresh = false) =>
+    req<{ symbol: string; items: any[]; cached_at: string }>(
+      `/api/market/news/${encodeURIComponent(symbol)}?refresh=${refresh}`,
+    ),
+  getMarketForum: (symbol: string, refresh = false, sort: 'hot' | 'new' = 'hot') =>
+    req<{ symbol: string; sort?: string; max_age_days?: number; items: any[]; cached_at: string }>(
+      `/api/market/forum/${encodeURIComponent(symbol)}?refresh=${refresh}&sort=${sort}`,
+    ),
   searchTickers: (q: string) =>
     req<{ results: { symbol: string; name: string; asset_type: 'stock' | 'etf'; sector: string }[] }>(
       `/api/market/search?q=${encodeURIComponent(q)}`,
