@@ -20,3 +20,8 @@ frontend/.vite/
 # OS
 .DS_Store
 Thumbs.db
+
+# Local docs / planning notes (do not push to GitHub)
+USER_GUIDE.md
+plan.md
+vorplan.txt
