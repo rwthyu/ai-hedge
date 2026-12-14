@@ -1,54 +1,55 @@
 universe:
   stocks:
-    - AAPL
-    - MSFT
-    - NVDA
-    - AMZN
-    - META
-    - GOOGL
-    - AMD
-    - AVGO
-    - NFLX
-    - TSLA
-    - JPM
-    - LLY
-    - COST
-    - XOM
-    - UNH
+  - AAPL
+  - MSFT
+  - NVDA
+  - AMZN
+  - META
+  - GOOGL
+  - AMD
+  - AVGO
+  - NFLX
+  - TSLA
+  - JPM
+  - LLY
+  - COST
+  - XOM
+  - UNH
+  - ABNB
   etfs:
-    - SPY
-    - QQQ
-    - IWM
-    - SMH
-    - XLK
-    - XLF
-    - XLE
-    - XLV
-    - GLD
-    - TLT
+  - SPY
+  - QQQ
+  - IWM
+  - SMH
+  - XLK
+  - XLF
+  - XLE
+  - XLV
+  - GLD
+  - TLT
   benchmark: SPY
-
 liquidity_filters:
-  min_market_cap_usd: 5000000000
-  min_avg_dollar_volume_usd: 50000000
-  min_avg_daily_volume: 1000000
+  min_market_cap_usd: 5000000000.0
+  min_avg_dollar_volume_usd: 50000000.0
+  min_avg_daily_volume: 1000000.0
   min_price_usd: 10.0
   include_etfs: true
-
 pattern_matching:
   window_days: 20
   top_k: 15
   min_separation_days: 15
   cross_symbol_search: false
   use_dtw_rerank: true
-  horizons: [5, 10, 15]
+  horizons:
+  - 5
+  - 10
+  - 15
   primary_horizon: 10
   min_win_rate: 0.55
   min_expected_return: 0.015
   max_avg_drawdown: -0.06
   slippage_bps: 5.0
   commission_bps: 1.0
-
 indicator_filters:
   require_above_ema50: true
   ema_fast: 20
@@ -57,37 +58,34 @@ indicator_filters:
   rsi_max: 72.0
   min_adx: 15.0
   min_volume_ratio: 0.8
-
 agent_council:
   weights:
-    trend_momentum: 0.30
+    trend_momentum: 0.3
     value_fundamental: 0.25
     event_catalyst: 0.25
-    risk_contrarian: 0.20
+    risk_contrarian: 0.2
   min_composite_score: 1.5
   min_bullish_agents: 2
   risk_veto_threshold: -3.5
   earnings_blackout_days: 3
-
 intraday_timing:
-  timeframe: "15m"
+  timeframe: 15m
   entry_modes:
-    - pullback_ema
-    - breakout_vwap
+  - pullback_ema
+  - breakout_vwap
   atr_period: 14
   initial_stop_mode: hybrid_structure_atr
   min_stop_atr_mult: 1.0
   max_stop_atr_mult: 2.5
   breakeven_trigger_r: 1.0
   scale_out_trigger_r: 2.0
-  scale_out_fraction: 0.50
+  scale_out_fraction: 0.5
   trailing_stop_atr_mult: 2.5
   dead_money_days: 10
   dead_money_min_r: 0.5
   max_hold_days: 30
   earnings_exit_days_before: 1
   earnings_protect_min_r: 2.0
-
 risk_execution:
   execution_mode: semi_auto
   broker_mode: paper
@@ -96,39 +94,40 @@ risk_execution:
   max_position_pct: 0.15
   max_open_positions: 6
   daily_loss_circuit_breaker: -0.03
-  portfolio_drawdown_breaker: -0.10
+  portfolio_drawdown_breaker: -0.1
   drawdown_tighten_atr_mult: 1.5
-
 dynamic_rules:
   pyramiding:
     enabled: true
     min_unrealized_r: 1.0
     max_adds_per_position: 1
-    max_add_fraction_of_base: 0.50
-    min_add_probability: 0.60
+    max_add_fraction_of_base: 0.5
+    min_add_probability: 0.6
     min_historical_samples: 10
   rules:
-    - id: ma20_ma60_bullish_hold
-      name: "MA20/MA60 多头排列继续持股"
-      enabled: true
-      stage: position_management
-      conditions:
-        - left: ma20
-          op: ">"
-          right: ma60
-        - left: close
-          op: ">"
-          right: ma20
-      action: extend_hold
-    - id: pullback_ma20_decision
-      name: "多头回踩 20 日线：加仓 vs 止盈概率评估"
-      enabled: true
-      stage: position_management
-      conditions:
-        - left: ma20
-          op: ">"
-          right: ma60
-        - left: dist_to_ma20_pct
-          op: between
-          right: [-0.015, 0.015]
-      action: evaluate_pullback_probability
+  - id: ma20_ma60_bullish_hold
+    name: MA20/MA60 多头排列继续持股
+    enabled: true
+    stage: position_management
+    conditions:
+    - left: ma20
+      op: '>'
+      right: ma60
+    - left: close
+      op: '>'
+      right: ma20
+    action: extend_hold
+  - id: pullback_ma20_decision
+    name: 多头回踩 20 日线：加仓 vs 止盈概率评估
+    enabled: true
+    stage: position_management
+    conditions:
+    - left: ma20
+      op: '>'
+      right: ma60
+    - left: dist_to_ma20_pct
+      op: between
+      right:
+      - -0.015
+      - 0.015
+    action: evaluate_pullback_probability
