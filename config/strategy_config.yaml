@@ -16,6 +16,8 @@ universe:
   - XOM
   - UNH
   - ABNB
+  - CRM
+  - SNOW
   etfs:
   - SPY
   - QQQ
