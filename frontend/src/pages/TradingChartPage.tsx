@@ -193,9 +193,73 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
   const [autoRefreshSec, setAutoRefreshSec] = useState<number>(30);
   const [lastUpdated, setLastUpdated] = useState<string>('');
 
-  // Right-side Stock/ETF Watchlist Pool drawer state
+  // Right-side Stock/ETF Watchlist Pool drawer state (multi-tab groups + pagination)
   const [showPoolPanel, setShowPoolPanel] = useState<boolean>(true);
   const [poolFilter, setPoolFilter] = useState<string>('');
+  const [activeGroupId, setActiveGroupId] = useState<string>('stocks');
+  const [poolPage, setPoolPage] = useState<number>(1);
+  const [creatingGroup, setCreatingGroup] = useState<boolean>(false);
+  const [newGroupName, setNewGroupName] = useState<string>('');
+  const [customGroups, setCustomGroups] = useState<{ id: string; name: string; symbols: string[] }[]>(() => {
+    try {
+      const saved = localStorage.getItem('tv_custom_watchlist_groups');
+      if (saved) return JSON.parse(saved);
+    } catch {
+      // ignore
+    }
+    return [
+      { id: 'ai_semi', name: 'AI半导体', symbols: ['NVDA', 'AMD', 'AVGO', 'TSM', 'ASML', 'SMH'] },
+    ];
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('tv_custom_watchlist_groups', JSON.stringify(customGroups));
+    } catch {
+      // ignore
+    }
+  }, [customGroups]);
+
+  useEffect(() => {
+    setPoolPage(1);
+  }, [activeGroupId, poolFilter]);
+
+  const PAGE_SIZE = 10;
+
+  const createCustomGroup = () => {
+    const name = newGroupName.trim();
+    if (!name) return;
+    const id = `grp_${Date.now()}`;
+    setCustomGroups((prev) => [...prev, { id, name, symbols: [] }]);
+    setActiveGroupId(id);
+    setNewGroupName('');
+    setCreatingGroup(false);
+  };
+
+  const deleteCustomGroup = (id: string) => {
+    setCustomGroups((prev) => prev.filter((g) => g.id !== id));
+    if (activeGroupId === id) setActiveGroupId('stocks');
+  };
+
+  const addCurrentToActiveCustomGroup = (sym: string) => {
+    const clean = sym.trim().toUpperCase();
+    if (!clean || clean.startsWith('^')) return;
+    setCustomGroups((prev) =>
+      prev.map((g) =>
+        g.id === activeGroupId && !g.symbols.includes(clean)
+          ? { ...g, symbols: [...g.symbols, clean] }
+          : g,
+      ),
+    );
+  };
+
+  const removeFromCustomGroup = (groupId: string, sym: string) => {
+    setCustomGroups((prev) =>
+      prev.map((g) =>
+        g.id === groupId ? { ...g, symbols: g.symbols.filter((x) => x !== sym) } : g,
+      ),
+    );
+  };
 
   // Autocomplete search state
   const [query, setQuery] = useState('');
@@ -863,139 +927,270 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
             })}
           </div>
 
-          {showPoolPanel && config && (
-            <aside
-              style={{
-                width: 220,
-                minWidth: 220,
-                background: '#0f1523',
-                border: '1px solid var(--border)',
-                borderRadius: 10,
-                padding: 10,
-                maxHeight: 720,
-                overflowY: 'auto',
-                userSelect: 'none',
-              }}
-            >
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-                <b style={{ fontSize: 13 }}>自选股票池</b>
-                <span className="metric-label" style={{ fontSize: 11 }}>双击看K线</span>
-              </div>
-              <input
-                value={poolFilter}
-                onChange={(e) => setPoolFilter(e.target.value)}
-                placeholder="筛选池内代码..."
+          {showPoolPanel && config && (() => {
+            const isSystemStocks = activeGroupId === 'stocks';
+            const isSystemEtfs = activeGroupId === 'etfs';
+            const activeCustom = customGroups.find((g) => g.id === activeGroupId);
+            const rawSymbols = isSystemStocks
+              ? config.universe.stocks
+              : isSystemEtfs
+                ? config.universe.etfs
+                : activeCustom?.symbols || [];
+            const filtered = rawSymbols.filter(
+              (s) => !poolFilter.trim() || s.includes(poolFilter.trim().toUpperCase()),
+            );
+            const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+            const safePage = Math.min(poolPage, totalPages);
+            const pagedSymbols = filtered.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
+
+            return (
+              <aside
                 style={{
-                  width: '100%',
-                  background: 'var(--bg-elevated)',
+                  width: 245,
+                  minWidth: 245,
+                  background: '#0f1523',
                   border: '1px solid var(--border)',
-                  borderRadius: 6,
-                  color: 'var(--text)',
-                  padding: '5px 8px',
-                  fontSize: 12,
-                  marginBottom: 10,
+                  borderRadius: 10,
+                  padding: 10,
+                  userSelect: 'none',
+                  display: 'flex',
+                  flexDirection: 'column',
                 }}
-              />
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                  <b style={{ fontSize: 13 }}>自选股票池</b>
+                  <button
+                    onClick={() => setCreatingGroup((v) => !v)}
+                    style={{
+                      background: 'var(--bg-elevated)',
+                      border: '1px solid var(--border)',
+                      color: '#93c5fd',
+                      borderRadius: 6,
+                      padding: '2px 7px',
+                      fontSize: 11,
+                      cursor: 'pointer',
+                    }}
+                    title="新建自定义股票分组标签"
+                  >
+                    + 新建标签
+                  </button>
+                </div>
 
-              <div className="metric-label" style={{ fontSize: 11, marginBottom: 4 }}>
-                美股个股 ({config.universe.stocks.length})
-              </div>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginBottom: 12 }}>
-                {config.universe.stocks
-                  .filter((s) => !poolFilter.trim() || s.includes(poolFilter.trim().toUpperCase()))
-                  .map((s) => {
-                    const active = s === currentSym;
+                {creatingGroup && (
+                  <div style={{ display: 'flex', gap: 4, marginBottom: 8 }}>
+                    <input
+                      value={newGroupName}
+                      onChange={(e) => setNewGroupName(e.target.value)}
+                      onKeyDown={(e) => e.key === 'Enter' && createCustomGroup()}
+                      placeholder="组名如: 财报观察"
+                      style={{
+                        flex: 1,
+                        minWidth: 0,
+                        background: 'var(--bg-elevated)',
+                        border: '1px solid var(--accent)',
+                        borderRadius: 6,
+                        color: 'var(--text)',
+                        padding: '4px 7px',
+                        fontSize: 12,
+                      }}
+                    />
+                    <button className="btn btn-primary" style={{ padding: '4px 8px', fontSize: 11 }} onClick={createCustomGroup}>
+                      确定
+                    </button>
+                  </div>
+                )}
+
+                {/* Watchlist Group Tabs */}
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, marginBottom: 8 }}>
+                  <button
+                    onClick={() => setActiveGroupId('stocks')}
+                    style={{
+                      padding: '3px 8px',
+                      borderRadius: 6,
+                      fontSize: 11,
+                      cursor: 'pointer',
+                      border: `1px solid ${isSystemStocks ? '#3b82f6' : 'var(--border)'}`,
+                      background: isSystemStocks ? 'rgba(59,130,246,0.22)' : 'var(--bg-elevated)',
+                      color: isSystemStocks ? '#93c5fd' : 'var(--text-muted)',
+                    }}
+                  >
+                    美股 ({config.universe.stocks.length})
+                  </button>
+                  <button
+                    onClick={() => setActiveGroupId('etfs')}
+                    style={{
+                      padding: '3px 8px',
+                      borderRadius: 6,
+                      fontSize: 11,
+                      cursor: 'pointer',
+                      border: `1px solid ${isSystemEtfs ? '#8b5cf6' : 'var(--border)'}`,
+                      background: isSystemEtfs ? 'rgba(139,92,246,0.22)' : 'var(--bg-elevated)',
+                      color: isSystemEtfs ? '#c4b5fd' : 'var(--text-muted)',
+                    }}
+                  >
+                    ETF ({config.universe.etfs.length})
+                  </button>
+                  {customGroups.map((g) => {
+                    const active = activeGroupId === g.id;
                     return (
-                      <div
-                        key={s}
-                        onDoubleClick={() => selectSymbol(s)}
-                        title="双击在主图显示 K 线"
+                      <span
+                        key={g.id}
+                        onClick={() => setActiveGroupId(g.id)}
                         style={{
-                          display: 'flex',
-                          justifyContent: 'space-between',
+                          display: 'inline-flex',
                           alignItems: 'center',
-                          padding: '6px 8px',
+                          gap: 4,
+                          padding: '3px 7px',
                           borderRadius: 6,
+                          fontSize: 11,
                           cursor: 'pointer',
-                          background: active ? 'rgba(59,130,246,0.22)' : 'var(--bg-elevated)',
-                          border: `1px solid ${active ? '#3b82f6' : 'transparent'}`,
-                          fontSize: 12,
+                          border: `1px solid ${active ? '#10b981' : 'var(--border)'}`,
+                          background: active ? 'rgba(16,185,129,0.2)' : 'var(--bg-elevated)',
+                          color: active ? '#6ee7b7' : 'var(--text-muted)',
                         }}
                       >
-                        <span style={{ fontWeight: active ? 700 : 500, color: active ? '#93c5fd' : 'var(--text)' }}>
-                          {s}
-                        </span>
-                        <button
+                        {g.name} ({g.symbols.length})
+                        <span
                           onClick={(e) => {
                             e.stopPropagation();
-                            onSaveConfig({
-                              ...config,
-                              universe: {
-                                ...config.universe,
-                                stocks: config.universe.stocks.filter((x) => x !== s),
-                              },
-                            });
+                            deleteCustomGroup(g.id);
                           }}
-                          title={`移出 ${s}`}
-                          style={{ background: 'none', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', padding: 0 }}
+                          title="删除该分组"
+                          style={{ opacity: 0.7, fontWeight: 700 }}
                         >
                           ×
-                        </button>
-                      </div>
+                        </span>
+                      </span>
                     );
                   })}
-              </div>
+                </div>
 
-              <div className="metric-label" style={{ fontSize: 11, marginBottom: 4 }}>
-                高流动性 ETF ({config.universe.etfs.length})
-              </div>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                {config.universe.etfs
-                  .filter((s) => !poolFilter.trim() || s.includes(poolFilter.trim().toUpperCase()))
-                  .map((s) => {
-                    const active = s === currentSym;
-                    return (
-                      <div
-                        key={s}
-                        onDoubleClick={() => selectSymbol(s)}
-                        title="双击在主图显示 K 线"
-                        style={{
-                          display: 'flex',
-                          justifyContent: 'space-between',
-                          alignItems: 'center',
-                          padding: '6px 8px',
-                          borderRadius: 6,
-                          cursor: 'pointer',
-                          background: active ? 'rgba(139,92,246,0.22)' : 'var(--bg-elevated)',
-                          border: `1px solid ${active ? '#8b5cf6' : 'transparent'}`,
-                          fontSize: 12,
-                        }}
-                      >
-                        <span style={{ fontWeight: active ? 700 : 500, color: active ? '#c4b5fd' : 'var(--text)' }}>
-                          {s}
-                        </span>
-                        <button
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onSaveConfig({
-                              ...config,
-                              universe: {
-                                ...config.universe,
-                                etfs: config.universe.etfs.filter((x) => x !== s),
-                              },
-                            });
+                {/* Quick Add Current Ticker to Active Custom Group */}
+                {activeCustom && !isIndex && (
+                  <button
+                    className="btn"
+                    style={{ width: '100%', justifyContent: 'center', padding: '5px 8px', fontSize: 11, marginBottom: 8 }}
+                    onClick={() => addCurrentToActiveCustomGroup(currentSym)}
+                  >
+                    + 将 {currentSym} 加入「{activeCustom.name}」
+                  </button>
+                )}
+
+                <input
+                  value={poolFilter}
+                  onChange={(e) => setPoolFilter(e.target.value)}
+                  placeholder="筛选当前分组代码..."
+                  style={{
+                    width: '100%',
+                    background: 'var(--bg-elevated)',
+                    border: '1px solid var(--border)',
+                    borderRadius: 6,
+                    color: 'var(--text)',
+                    padding: '5px 8px',
+                    fontSize: 12,
+                    marginBottom: 8,
+                  }}
+                />
+
+                {/* Paginated Symbol Rows */}
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 4, minHeight: 340 }}>
+                  {pagedSymbols.length === 0 ? (
+                    <div className="metric-label" style={{ textAlign: 'center', padding: '24px 6px' }}>
+                      当前分组暂无标的
+                    </div>
+                  ) : (
+                    pagedSymbols.map((s) => {
+                      const active = s === currentSym;
+                      const accentColor = isSystemEtfs ? '#8b5cf6' : activeCustom ? '#10b981' : '#3b82f6';
+                      return (
+                        <div
+                          key={s}
+                          onDoubleClick={() => selectSymbol(s)}
+                          title="双击在主图显示 K 线"
+                          style={{
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            padding: '6px 9px',
+                            borderRadius: 6,
+                            cursor: 'pointer',
+                            background: active ? 'rgba(59,130,246,0.22)' : 'var(--bg-elevated)',
+                            border: `1px solid ${active ? accentColor : 'transparent'}`,
+                            fontSize: 12,
                           }}
-                          title={`移出 ${s}`}
-                          style={{ background: 'none', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', padding: 0 }}
                         >
-                          ×
-                        </button>
-                      </div>
-                    );
-                  })}
-              </div>
-            </aside>
-          )}
+                          <span style={{ fontWeight: active ? 700 : 500, color: active ? '#fff' : 'var(--text)' }}>
+                            {s}
+                          </span>
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (isSystemStocks) {
+                                onSaveConfig({
+                                  ...config,
+                                  universe: {
+                                    ...config.universe,
+                                    stocks: config.universe.stocks.filter((x) => x !== s),
+                                  },
+                                });
+                              } else if (isSystemEtfs) {
+                                onSaveConfig({
+                                  ...config,
+                                  universe: {
+                                    ...config.universe,
+                                    etfs: config.universe.etfs.filter((x) => x !== s),
+                                  },
+                                });
+                              } else if (activeCustom) {
+                                removeFromCustomGroup(activeCustom.id, s);
+                              }
+                            }}
+                            title={`从当前组移出 ${s}`}
+                            style={{ background: 'none', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', padding: 0 }}
+                          >
+                            ×
+                          </button>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+
+                {/* Pagination Bar */}
+                <div
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    marginTop: 10,
+                    paddingTop: 8,
+                    borderTop: '1px solid var(--border)',
+                    fontSize: 11,
+                  }}
+                >
+                  <button
+                    className="btn"
+                    style={{ padding: '3px 8px', fontSize: 11 }}
+                    disabled={safePage <= 1}
+                    onClick={() => setPoolPage((p) => Math.max(1, p - 1))}
+                  >
+                    上一页
+                  </button>
+                  <span className="metric-label">
+                    {safePage} / {totalPages} 页 (共 {filtered.length})
+                  </span>
+                  <button
+                    className="btn"
+                    style={{ padding: '3px 8px', fontSize: 11 }}
+                    disabled={safePage >= totalPages}
+                    onClick={() => setPoolPage((p) => Math.min(totalPages, p + 1))}
+                  >
+                    下一页
+                  </button>
+                </div>
+              </aside>
+            );
+          })()}
         </div>
       </div>
     </div>
