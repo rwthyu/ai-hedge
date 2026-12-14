@@ -339,7 +339,7 @@ def get_major_indices(request: Request, refresh: bool = Query(False)):
     ]
     out = []
     for sp in specs:
-        df = loader.load_daily_ohlcv(sp["symbol"], years=2, force_refresh=refresh).tail(120)
+        df = loader.load_daily_ohlcv(sp["symbol"], years=10, force_refresh=refresh)
         candles = _df_to_chart_payload(df, is_intraday=False)
         last = candles[-1] if candles else None
         prev = candles[-2] if len(candles) >= 2 else last

@@ -34,6 +34,7 @@ const MiniIndexChart: React.FC<{
   onSelect: (sym: string) => void;
 }> = ({ indexData, onSelect }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const savedRangeRef = useRef<LogicalRange | null>(null);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -55,6 +56,7 @@ const MiniIndexChart: React.FC<{
       timeScale: { borderColor: '#253047', timeVisible: false },
     });
 
+    const candles = indexData.candles;
     const candleSeries = chart.addSeries(CandlestickSeries, {
       upColor: '#10b981',
       downColor: '#ef4444',
@@ -66,7 +68,7 @@ const MiniIndexChart: React.FC<{
     const ma60Series = chart.addSeries(LineSeries, { color: '#8b5cf6', lineWidth: 1 });
 
     candleSeries.setData(
-      indexData.candles.map((c: any) => ({
+      candles.map((c: any) => ({
         time: c.time as Time,
         open: c.open,
         high: c.high,
@@ -74,9 +76,24 @@ const MiniIndexChart: React.FC<{
         close: c.close,
       })),
     );
-    ma20Series.setData(indexData.candles.map((c: any) => ({ time: c.time as Time, value: c.ma20 })));
-    ma60Series.setData(indexData.candles.map((c: any) => ({ time: c.time as Time, value: c.ma60 })));
-    chart.timeScale().fitContent();
+    ma20Series.setData(candles.map((c: any) => ({ time: c.time as Time, value: c.ma20 })));
+    ma60Series.setData(candles.map((c: any) => ({ time: c.time as Time, value: c.ma60 })));
+
+    const initialRange =
+      savedRangeRef.current ||
+      ({
+        from: Math.max(0, candles.length - 90),
+        to: candles.length + 3,
+      } as unknown as LogicalRange);
+    try {
+      chart.timeScale().setVisibleLogicalRange(initialRange);
+    } catch {
+      chart.timeScale().fitContent();
+    }
+
+    chart.timeScale().subscribeVisibleLogicalRangeChange((range) => {
+      if (range) savedRangeRef.current = range;
+    });
 
     const onResize = () => {
       if (el) chart.applyOptions({ width: el.clientWidth });
