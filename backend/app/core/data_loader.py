@@ -230,9 +230,9 @@ class MarketDataLoader:
                     items.append((e, "etf"))
         return items
 
-    def load_daily_ohlcv(self, symbol: str, years: int = 5) -> pd.DataFrame:
-        cache_file = self.cache_dir / f"{symbol}_1d.parquet"
-        if cache_file.exists():
+    def load_daily_ohlcv(self, symbol: str, years: int = 5, force_refresh: bool = False) -> pd.DataFrame:
+        cache_file = self.cache_dir / f"{symbol}_1d_{years}y.parquet"
+        if not force_refresh and cache_file.exists():
             mtime = datetime.fromtimestamp(cache_file.stat().st_mtime, tz=timezone.utc)
             if datetime.now(timezone.utc) - mtime < timedelta(hours=12):
                 df = pd.read_parquet(cache_file)
@@ -241,13 +241,13 @@ class MarketDataLoader:
 
         if self.mode in ("auto", "live"):
             df = self._fetch_yfinance_daily(symbol, years=years)
-            if df is not None and len(df) >= 200:
+            if df is not None and len(df) >= 60:
                 self.last_source = "yfinance"
                 df.to_parquet(cache_file)
                 return df
 
         self.last_source = "synthetic"
-        df = generate_synthetic_daily_ohlcv(symbol, bars=years * 252)
+        df = generate_synthetic_daily_ohlcv(symbol, bars=min(years, 10) * 252)
         df.to_parquet(cache_file)
         return df
 
@@ -256,29 +256,33 @@ class MarketDataLoader:
         symbol: str,
         timeframe: Literal["15m", "30m", "1H"] = "15m",
         daily_df: pd.DataFrame | None = None,
+        extended_history: bool = False,
     ) -> pd.DataFrame:
         if self.mode in ("auto", "live"):
-            df = self._fetch_yfinance_intraday(symbol, timeframe=timeframe)
+            df = self._fetch_yfinance_intraday(symbol, timeframe=timeframe, extended=extended_history)
             if df is not None and len(df) >= 30:
                 self.last_source = "yfinance"
                 return df
 
         if daily_df is None:
             daily_df = self.load_daily_ohlcv(symbol)
-        return generate_synthetic_intraday_ohlcv(symbol, daily_df=daily_df, timeframe=timeframe)
+        bars = 600 if extended_history else 120
+        return generate_synthetic_intraday_ohlcv(symbol, daily_df=daily_df, timeframe=timeframe, bars=bars)
 
     def load_candles_for_interval(
         self,
         symbol: str,
         interval: Literal["15m", "30m", "1H", "1D", "1W", "1M"] = "1D",
+        force_refresh: bool = False,
     ) -> pd.DataFrame:
-        """Load OHLCV bars for any chart timeframe (15m, 30m, 1H, 1D, 1W, 1M)."""
+        """Load deep OHLCV history for any chart timeframe (15m, 30m, 1H, 1D, 1W, 1M)."""
         if interval in ("15m", "30m", "1H"):
-            return self.load_intraday_ohlcv(symbol, timeframe=interval)
+            return self.load_intraday_ohlcv(symbol, timeframe=interval, extended_history=True)
 
-        daily = self.load_daily_ohlcv(symbol, years=5)
+        years = 10 if interval == "1D" else 20
+        daily = self.load_daily_ohlcv(symbol, years=years, force_refresh=force_refresh)
         if interval == "1D":
-            return daily.tail(320)
+            return daily
 
         rule = "W-FRI" if interval == "1W" else "ME"
         resampled = (
@@ -294,7 +298,7 @@ class MarketDataLoader:
             )
             .dropna()
         )
-        return resampled.tail(260)
+        return resampled
 
     def search_tickers(self, query: str, limit: int = 12) -> list[dict]:
         """Autocomplete ticker symbol & full company name (instant local dict + optional Yahoo Finance search)."""
@@ -445,12 +449,16 @@ class MarketDataLoader:
     def _fetch_yfinance_intraday(
         symbol: str,
         timeframe: Literal["15m", "30m", "1H"] = "15m",
+        extended: bool = False,
     ) -> pd.DataFrame | None:
         try:
             import yfinance as yf
 
             iv = {"15m": "15m", "30m": "30m", "1H": "60m"}[timeframe]
-            period = "15d" if timeframe in ("15m", "30m") else "30d"
+            if extended:
+                period = "60d" if timeframe in ("15m", "30m") else "730d"
+            else:
+                period = "15d" if timeframe in ("15m", "30m") else "30d"
             df = yf.download(symbol, period=period, interval=iv, progress=False, auto_adjust=True)
             if df is None or df.empty:
                 return None

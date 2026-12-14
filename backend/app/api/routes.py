@@ -329,7 +329,7 @@ def _df_to_chart_payload(df, is_intraday: bool) -> list[dict]:
 
 
 @router.get("/market/indices")
-def get_major_indices(request: Request):
+def get_major_indices(request: Request, refresh: bool = Query(False)):
     """Daily candlesticks for S&P 500 (^GSPC), NASDAQ (^IXIC), and PHLX Semiconductor (^SOX)."""
     loader = request.app.state.data_loader
     specs = [
@@ -339,7 +339,7 @@ def get_major_indices(request: Request):
     ]
     out = []
     for sp in specs:
-        df = loader.load_daily_ohlcv(sp["symbol"], years=2).tail(100)
+        df = loader.load_daily_ohlcv(sp["symbol"], years=2, force_refresh=refresh).tail(120)
         candles = _df_to_chart_payload(df, is_intraday=False)
         last = candles[-1] if candles else None
         prev = candles[-2] if len(candles) >= 2 else last
@@ -365,12 +365,13 @@ def get_market_candles(
     symbol: str,
     request: Request,
     interval: Literal["15m", "30m", "1H", "1D", "1W", "1M"] = Query("1D"),
+    refresh: bool = Query(False),
 ):
     sym = symbol.strip().upper()
     loader = request.app.state.data_loader
     cfg = request.app.state.config_manager.load()
 
-    df = loader.load_candles_for_interval(sym, interval=interval)
+    df = loader.load_candles_for_interval(sym, interval=interval, force_refresh=refresh)
     is_intraday = interval in ("15m", "30m", "1H")
     candles = _df_to_chart_payload(df, is_intraday=is_intraday)
 

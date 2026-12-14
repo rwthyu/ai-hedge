@@ -189,9 +189,12 @@ export const api = {
   toggleCircuitBreaker: (halted: boolean) =>
     req<any>('/api/risk/circuit-breaker', { method: 'POST', body: JSON.stringify({ halted }) }),
   flattenAll: () => req<any>('/api/risk/flatten-all', { method: 'POST' }),
-  getMarketIndices: () => req<{ indices: any[] }>('/api/market/indices'),
-  getMarketCandles: (symbol: string, interval: string = '1D') =>
-    req<any>(`/api/market/candles/${encodeURIComponent(symbol)}?interval=${encodeURIComponent(interval)}`),
+  getMarketIndices: (refresh = false) =>
+    req<{ indices: any[] }>(`/api/market/indices?refresh=${refresh}`),
+  getMarketCandles: (symbol: string, interval: string = '1D', refresh = false) =>
+    req<any>(
+      `/api/market/candles/${encodeURIComponent(symbol)}?interval=${encodeURIComponent(interval)}&refresh=${refresh}`,
+    ),
   searchTickers: (q: string) =>
     req<{ results: { symbol: string; name: string; asset_type: 'stock' | 'etf'; sector: string }[] }>(
       `/api/market/search?q=${encodeURIComponent(q)}`,

@@ -5,6 +5,8 @@ import {
   LineSeries,
   HistogramSeries,
   ColorType,
+  IChartApi,
+  LogicalRange,
   Time,
 } from 'lightweight-charts';
 import { Search, Plus, Trash2, RefreshCw } from 'lucide-react';
@@ -113,9 +115,13 @@ const MiniIndexChart: React.FC<{
 export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSaveConfig }) => {
   const [indices, setIndices] = useState<any[]>([]);
   const [symbol, setSymbol] = useState<string>(initialSymbol || 'AAPL');
-  const [interval, setInterval] = useState<IntervalOpt>('1D');
+  const [interval, setIntervalOpt] = useState<IntervalOpt>('1D');
   const [chartPayload, setChartPayload] = useState<any>(null);
   const [loading, setLoading] = useState(false);
+
+  // Live auto-refresh state (default 30s)
+  const [autoRefreshSec, setAutoRefreshSec] = useState<number>(30);
+  const [lastUpdated, setLastUpdated] = useState<string>('');
 
   // Autocomplete search state
   const [query, setQuery] = useState('');
@@ -139,45 +145,78 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
   const rsiChartRef = useRef<HTMLDivElement | null>(null);
   const adxChartRef = useRef<HTMLDivElement | null>(null);
 
+  // Preserve zoom/pan range across live refreshes (only reset when symbol/interval changes)
+  const savedRangeRef = useRef<LogicalRange | null>(null);
+  const lastViewKeyRef = useRef<string>('');
+
   useEffect(() => {
     if (initialSymbol) setSymbol(initialSymbol);
   }, [initialSymbol]);
 
+  const loadIndices = async (forceRefresh = false) => {
+    try {
+      const res = await api.getMarketIndices(forceRefresh);
+      setIndices(res.indices || []);
+    } catch {
+      // ignore transient error
+    }
+  };
+
   useEffect(() => {
-    api.getMarketIndices().then((res) => setIndices(res.indices || [])).catch(() => {});
+    loadIndices(false);
   }, []);
 
-  const loadCandles = async (sym: string, iv: IntervalOpt) => {
+  const loadCandles = async (sym: string, iv: IntervalOpt, forceRefresh = false) => {
     setLoading(true);
     try {
-      const data = await api.getMarketCandles(sym, iv);
+      const data = await api.getMarketCandles(sym, iv, forceRefresh);
       setChartPayload(data);
+      setLastUpdated(new Date().toLocaleTimeString());
     } finally {
       setLoading(false);
     }
   };
 
   useEffect(() => {
-    loadCandles(symbol, interval);
+    const viewKey = `${symbol}_${interval}`;
+    if (lastViewKeyRef.current !== viewKey) {
+      savedRangeRef.current = null;
+      lastViewKeyRef.current = viewKey;
+    }
+    loadCandles(symbol, interval, false);
   }, [symbol, interval]);
+
+  // Live auto-refresh timer (pulls fresh live bars without resetting zoom)
+  useEffect(() => {
+    if (autoRefreshSec <= 0) return;
+    const timer = window.setInterval(() => {
+      loadCandles(symbol, interval, true);
+      loadIndices(true);
+    }, autoRefreshSec * 1000);
+    return () => window.clearInterval(timer);
+  }, [symbol, interval, autoRefreshSec]);
 
   // Debounced ticker autocomplete search
   useEffect(() => {
-    const timer = setTimeout(() => {
+    const timer = window.setTimeout(() => {
       if (!showDropdown && !query) return;
       api.searchTickers(query).then((res) => setSuggestions(res.results || [])).catch(() => {});
     }, 150);
-    return () => clearTimeout(timer);
+    return () => window.clearTimeout(timer);
   }, [query, showDropdown]);
 
-  // Render Main TradingView Candlestick + MA/EMA + Volume chart
+  // Unified synchronized rendering of Main Candlestick + MACD + RSI + ADX charts
   useEffect(() => {
-    const el = mainChartRef.current;
-    if (!el || !chartPayload?.candles?.length) return;
+    const mainEl = mainChartRef.current;
+    if (!mainEl || !chartPayload?.candles?.length) return;
 
-    const chart = createChart(el, {
+    const candles = chartPayload.candles;
+    const isIntraday = Boolean(chartPayload.is_intraday);
+    const activeCharts: IChartApi[] = [];
+
+    const makeBaseOpts = (el: HTMLDivElement, height: number) => ({
       width: el.clientWidth,
-      height: 410,
+      height,
       layout: {
         background: { type: ColorType.Solid, color: '#0f1523' },
         textColor: '#93a4be',
@@ -187,15 +226,18 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
         horzLines: { color: '#1b2436' },
       },
       crosshair: { mode: 0 },
-      rightPriceScale: { borderColor: '#253047' },
+      rightPriceScale: { borderColor: '#253047', minimumWidth: 68 },
       timeScale: {
         borderColor: '#253047',
-        timeVisible: Boolean(chartPayload.is_intraday),
+        timeVisible: isIntraday,
       },
     });
 
-    const candles = chartPayload.candles;
-    const candleSeries = chart.addSeries(CandlestickSeries, {
+    // 1. Main Candlestick Chart
+    const mainChart = createChart(mainEl, makeBaseOpts(mainEl, 410));
+    activeCharts.push(mainChart);
+
+    const candleSeries = mainChart.addSeries(CandlestickSeries, {
       upColor: '#10b981',
       downColor: '#ef4444',
       borderVisible: false,
@@ -213,11 +255,11 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
     );
 
     if (showVolume) {
-      const volSeries = chart.addSeries(HistogramSeries, {
+      const volSeries = mainChart.addSeries(HistogramSeries, {
         priceFormat: { type: 'volume' },
         priceScaleId: 'vol',
       });
-      chart.priceScale('vol').applyOptions({
+      mainChart.priceScale('vol').applyOptions({
         scaleMargins: { top: 0.8, bottom: 0 },
       });
       volSeries.setData(
@@ -230,120 +272,111 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
     }
 
     if (showMA20) {
-      const s = chart.addSeries(LineSeries, { color: '#f59e0b', lineWidth: 2, title: 'MA20' });
+      const s = mainChart.addSeries(LineSeries, { color: '#f59e0b', lineWidth: 2, title: 'MA20' });
       s.setData(candles.map((c: any) => ({ time: c.time as Time, value: c.ma20 })));
     }
     if (showMA60) {
-      const s = chart.addSeries(LineSeries, { color: '#8b5cf6', lineWidth: 2, title: 'MA60' });
+      const s = mainChart.addSeries(LineSeries, { color: '#8b5cf6', lineWidth: 2, title: 'MA60' });
       s.setData(candles.map((c: any) => ({ time: c.time as Time, value: c.ma60 })));
     }
     if (showEMA50) {
-      const s = chart.addSeries(LineSeries, { color: '#38bdf8', lineWidth: 1, title: 'EMA50' });
+      const s = mainChart.addSeries(LineSeries, { color: '#38bdf8', lineWidth: 1, title: 'EMA50' });
       s.setData(candles.map((c: any) => ({ time: c.time as Time, value: c.ema50 })));
     }
     if (showEMA200) {
-      const s = chart.addSeries(LineSeries, { color: '#ec4899', lineWidth: 1, title: 'EMA200' });
+      const s = mainChart.addSeries(LineSeries, { color: '#ec4899', lineWidth: 1, title: 'EMA200' });
       s.setData(candles.map((c: any) => ({ time: c.time as Time, value: c.ema200 })));
     }
 
-    chart.timeScale().fitContent();
+    // 2. MACD Sub-chart
+    if (showMACD && macdChartRef.current) {
+      const macdChart = createChart(macdChartRef.current, makeBaseOpts(macdChartRef.current, 150));
+      activeCharts.push(macdChart);
+      const hist = macdChart.addSeries(HistogramSeries, {});
+      const dif = macdChart.addSeries(LineSeries, { color: '#3b82f6', lineWidth: 1 });
+      const dea = macdChart.addSeries(LineSeries, { color: '#f59e0b', lineWidth: 1 });
+      hist.setData(
+        candles.map((c: any) => ({
+          time: c.time as Time,
+          value: c.macd_hist,
+          color: c.macd_hist >= 0 ? 'rgba(16,185,129,0.65)' : 'rgba(239,68,68,0.65)',
+        })),
+      );
+      dif.setData(candles.map((c: any) => ({ time: c.time as Time, value: c.macd })));
+      dea.setData(candles.map((c: any) => ({ time: c.time as Time, value: c.macd_signal })));
+    }
+
+    // 3. RSI(14) Sub-chart
+    if (showRSI && rsiChartRef.current) {
+      const rsiChart = createChart(rsiChartRef.current, makeBaseOpts(rsiChartRef.current, 135));
+      activeCharts.push(rsiChart);
+      const rsi = rsiChart.addSeries(LineSeries, { color: '#a855f7', lineWidth: 2 });
+      const ob = rsiChart.addSeries(LineSeries, { color: 'rgba(239,68,68,0.45)', lineWidth: 1, lineStyle: 2 });
+      const os = rsiChart.addSeries(LineSeries, { color: 'rgba(16,185,129,0.45)', lineWidth: 1, lineStyle: 2 });
+      rsi.setData(candles.map((c: any) => ({ time: c.time as Time, value: c.rsi14 })));
+      ob.setData(candles.map((c: any) => ({ time: c.time as Time, value: 70 })));
+      os.setData(candles.map((c: any) => ({ time: c.time as Time, value: 30 })));
+    }
+
+    // 4. ADX(14) Sub-chart
+    if (showADX && adxChartRef.current) {
+      const adxChart = createChart(adxChartRef.current, makeBaseOpts(adxChartRef.current, 135));
+      activeCharts.push(adxChart);
+      const adx = adxChart.addSeries(LineSeries, { color: '#22d3ee', lineWidth: 2 });
+      const ref25 = adxChart.addSeries(LineSeries, { color: 'rgba(245,158,11,0.45)', lineWidth: 1, lineStyle: 2 });
+      adx.setData(candles.map((c: any) => ({ time: c.time as Time, value: c.adx14 })));
+      ref25.setData(candles.map((c: any) => ({ time: c.time as Time, value: 25 })));
+    }
+
+    // Apply initial or preserved visible logical range (show recent ~140 bars initially, zoom out for 10y+ history!)
+    const initialRange =
+      savedRangeRef.current ||
+      ({
+        from: Math.max(0, candles.length - 140),
+        to: candles.length + 4,
+      } as unknown as LogicalRange);
+    activeCharts.forEach((ch) => {
+      try {
+        ch.timeScale().setVisibleLogicalRange(initialRange);
+      } catch {
+        ch.timeScale().fitContent();
+      }
+    });
+
+    // Bidirectional real-time TimeScale sync across Main + MACD + RSI + ADX
+    let isSyncing = false;
+    activeCharts.forEach((srcChart) => {
+      srcChart.timeScale().subscribeVisibleLogicalRangeChange((range) => {
+        if (isSyncing || !range) return;
+        isSyncing = true;
+        savedRangeRef.current = range;
+        activeCharts.forEach((target) => {
+          if (target !== srcChart) {
+            try {
+              target.timeScale().setVisibleLogicalRange(range);
+            } catch {
+              // ignore out-of-bound transient range
+            }
+          }
+        });
+        isSyncing = false;
+      });
+    });
+
     const onResize = () => {
-      if (el) chart.applyOptions({ width: el.clientWidth });
+      const containers = [mainChartRef.current, macdChartRef.current, rsiChartRef.current, adxChartRef.current];
+      activeCharts.forEach((ch, idx) => {
+        const c = containers[idx] || mainChartRef.current;
+        if (c) ch.applyOptions({ width: c.clientWidth });
+      });
     };
     window.addEventListener('resize', onResize);
-    return () => {
-      window.removeEventListener('resize', onResize);
-      chart.remove();
-    };
-  }, [chartPayload, showMA20, showMA60, showEMA50, showEMA200, showVolume]);
 
-  // Render MACD sub-chart
-  useEffect(() => {
-    const el = macdChartRef.current;
-    if (!showMACD || !el || !chartPayload?.candles?.length) return;
-    const chart = createChart(el, {
-      width: el.clientWidth,
-      height: 150,
-      layout: { background: { type: ColorType.Solid, color: '#0f1523' }, textColor: '#93a4be' },
-      grid: { vertLines: { color: '#1b2436' }, horzLines: { color: '#1b2436' } },
-      rightPriceScale: { borderColor: '#253047' },
-      timeScale: { borderColor: '#253047', timeVisible: Boolean(chartPayload.is_intraday) },
-    });
-    const candles = chartPayload.candles;
-    const hist = chart.addSeries(HistogramSeries, {});
-    const dif = chart.addSeries(LineSeries, { color: '#3b82f6', lineWidth: 1 });
-    const dea = chart.addSeries(LineSeries, { color: '#f59e0b', lineWidth: 1 });
-    hist.setData(
-      candles.map((c: any) => ({
-        time: c.time as Time,
-        value: c.macd_hist,
-        color: c.macd_hist >= 0 ? 'rgba(16,185,129,0.65)' : 'rgba(239,68,68,0.65)',
-      })),
-    );
-    dif.setData(candles.map((c: any) => ({ time: c.time as Time, value: c.macd })));
-    dea.setData(candles.map((c: any) => ({ time: c.time as Time, value: c.macd_signal })));
-    chart.timeScale().fitContent();
-    const onResize = () => el && chart.applyOptions({ width: el.clientWidth });
-    window.addEventListener('resize', onResize);
     return () => {
       window.removeEventListener('resize', onResize);
-      chart.remove();
+      activeCharts.forEach((ch) => ch.remove());
     };
-  }, [chartPayload, showMACD]);
-
-  // Render RSI(14) sub-chart
-  useEffect(() => {
-    const el = rsiChartRef.current;
-    if (!showRSI || !el || !chartPayload?.candles?.length) return;
-    const chart = createChart(el, {
-      width: el.clientWidth,
-      height: 135,
-      layout: { background: { type: ColorType.Solid, color: '#0f1523' }, textColor: '#93a4be' },
-      grid: { vertLines: { color: '#1b2436' }, horzLines: { color: '#1b2436' } },
-      rightPriceScale: { borderColor: '#253047' },
-      timeScale: { borderColor: '#253047', timeVisible: Boolean(chartPayload.is_intraday) },
-    });
-    const candles = chartPayload.candles;
-    const rsi = chart.addSeries(LineSeries, { color: '#a855f7', lineWidth: 2 });
-    const ob = chart.addSeries(LineSeries, { color: 'rgba(239,68,68,0.45)', lineWidth: 1, lineStyle: 2 });
-    const os = chart.addSeries(LineSeries, { color: 'rgba(16,185,129,0.45)', lineWidth: 1, lineStyle: 2 });
-    rsi.setData(candles.map((c: any) => ({ time: c.time as Time, value: c.rsi14 })));
-    ob.setData(candles.map((c: any) => ({ time: c.time as Time, value: 70 })));
-    os.setData(candles.map((c: any) => ({ time: c.time as Time, value: 30 })));
-    chart.timeScale().fitContent();
-    const onResize = () => el && chart.applyOptions({ width: el.clientWidth });
-    window.addEventListener('resize', onResize);
-    return () => {
-      window.removeEventListener('resize', onResize);
-      chart.remove();
-    };
-  }, [chartPayload, showRSI]);
-
-  // Render ADX(14) sub-chart
-  useEffect(() => {
-    const el = adxChartRef.current;
-    if (!showADX || !el || !chartPayload?.candles?.length) return;
-    const chart = createChart(el, {
-      width: el.clientWidth,
-      height: 135,
-      layout: { background: { type: ColorType.Solid, color: '#0f1523' }, textColor: '#93a4be' },
-      grid: { vertLines: { color: '#1b2436' }, horzLines: { color: '#1b2436' } },
-      rightPriceScale: { borderColor: '#253047' },
-      timeScale: { borderColor: '#253047', timeVisible: Boolean(chartPayload.is_intraday) },
-    });
-    const candles = chartPayload.candles;
-    const adx = chart.addSeries(LineSeries, { color: '#22d3ee', lineWidth: 2 });
-    const ref25 = chart.addSeries(LineSeries, { color: 'rgba(245,158,11,0.45)', lineWidth: 1, lineStyle: 2 });
-    adx.setData(candles.map((c: any) => ({ time: c.time as Time, value: c.adx14 })));
-    ref25.setData(candles.map((c: any) => ({ time: c.time as Time, value: 25 })));
-    chart.timeScale().fitContent();
-    const onResize = () => el && chart.applyOptions({ width: el.clientWidth });
-    window.addEventListener('resize', onResize);
-    return () => {
-      window.removeEventListener('resize', onResize);
-      chart.remove();
-    };
-  }, [chartPayload, showADX]);
+  }, [chartPayload, showMA20, showMA60, showEMA50, showEMA200, showVolume, showMACD, showRSI, showADX]);
 
   const currentSym = (chartPayload?.symbol || symbol).toUpperCase();
   const isIndex = currentSym.startsWith('^');
@@ -400,7 +433,7 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
 
       {/* Main TradingView-Style Chart Card */}
       <div className="card" style={{ padding: 16 }}>
-        {/* Toolbar Row 1: Search Autocomplete + Company Info + Pool Toggle */}
+        {/* Toolbar Row 1: Search Autocomplete + Company Info + Live Refresh + Pool Toggle */}
         <div
           style={{
             display: 'flex',
@@ -415,7 +448,7 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
             {/* Autocomplete Search Input */}
-            <div style={{ position: 'relative', width: 290 }}>
+            <div style={{ position: 'relative', width: 280 }}>
               <div
                 style={{
                   display: 'flex',
@@ -501,7 +534,7 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
 
             {/* Active Ticker Title & Full Company Name */}
             <div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                 <span style={{ fontSize: 20, fontWeight: 700 }}>{currentSym}</span>
                 <span style={{ fontSize: 14, color: '#cbd5e1' }}>{chartPayload?.name || ''}</span>
                 {chartPayload?.asset_type && !isIndex && (
@@ -519,11 +552,34 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
                   </span>
                 )}
               </div>
-              {chartPayload?.sector && <div className="metric-label">行业/类别：{chartPayload.sector}</div>}
+              <div className="metric-label">
+                {chartPayload?.sector ? `行业/类别：${chartPayload.sector} · ` : ''}
+                已加载 {chartPayload?.candles?.length || 0} 根 K 线（滚轮缩放可查看多年完整历史）
+                {lastUpdated ? ` · 更新于 ${lastUpdated}` : ''}
+              </div>
             </div>
           </div>
 
-          <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+            <select
+              value={autoRefreshSec}
+              onChange={(e) => setAutoRefreshSec(Number(e.target.value))}
+              style={{
+                background: 'var(--bg-elevated)',
+                border: '1px solid var(--border)',
+                color: autoRefreshSec > 0 ? '#6ee7b7' : 'var(--text-muted)',
+                padding: '7px 10px',
+                borderRadius: 8,
+                fontSize: 12,
+              }}
+              title="自动拉取最新实时 K 线与指标"
+            >
+              <option value={15}>● 实时刷新 15s</option>
+              <option value={30}>● 实时刷新 30s</option>
+              <option value={60}>● 实时刷新 60s</option>
+              <option value={0}>○ 自动刷新关闭</option>
+            </select>
+
             {!isIndex && config && (
               <button
                 className={`btn ${inPool ? 'btn-danger' : 'btn-success'}`}
@@ -540,8 +596,15 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
                 )}
               </button>
             )}
-            <button className="btn" disabled={loading} onClick={() => loadCandles(symbol, interval)}>
-              <RefreshCw size={14} /> 刷新
+            <button
+              className="btn"
+              disabled={loading}
+              onClick={() => {
+                loadCandles(symbol, interval, true);
+                loadIndices(true);
+              }}
+            >
+              <RefreshCw size={14} /> 立即刷新实时数据
             </button>
           </div>
         </div>
@@ -563,7 +626,7 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
                 key={iv.value}
                 className={`btn ${interval === iv.value ? 'btn-primary' : ''}`}
                 style={{ padding: '5px 11px', fontSize: 12 }}
-                onClick={() => setInterval(iv.value)}
+                onClick={() => setIntervalOpt(iv.value)}
               >
                 {iv.label}
               </button>
@@ -605,22 +668,22 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
         {/* Main Candlestick Chart */}
         <div ref={mainChartRef} style={{ width: '100%', height: 410 }} />
 
-        {/* Sub-Charts */}
+        {/* Sub-Charts (TimeScale 100% synced with Main Chart) */}
         {showMACD && (
           <div style={{ marginTop: 10 }}>
-            <div className="metric-label" style={{ marginBottom: 4 }}>MACD (12, 26, 9) · 蓝线 DIF / 橙线 DEA</div>
+            <div className="metric-label" style={{ marginBottom: 4 }}>MACD (12, 26, 9) · 蓝线 DIF / 橙线 DEA（已与主图同步缩放）</div>
             <div ref={macdChartRef} style={{ width: '100%', height: 150 }} />
           </div>
         )}
         {showRSI && (
           <div style={{ marginTop: 10 }}>
-            <div className="metric-label" style={{ marginBottom: 4 }}>RSI (14) · 虚线 70 超买 / 30 超卖</div>
+            <div className="metric-label" style={{ marginBottom: 4 }}>RSI (14) · 虚线 70 超买 / 30 超卖（已与主图同步缩放）</div>
             <div ref={rsiChartRef} style={{ width: '100%', height: 135 }} />
           </div>
         )}
         {showADX && (
           <div style={{ marginTop: 10 }}>
-            <div className="metric-label" style={{ marginBottom: 4 }}>ADX (14) 趋势强度 · 虚线 25 强趋势阈值</div>
+            <div className="metric-label" style={{ marginBottom: 4 }}>ADX (14) 趋势强度 · 虚线 25 强趋势阈值（已与主图同步缩放）</div>
             <div ref={adxChartRef} style={{ width: '100%', height: 135 }} />
           </div>
         )}
