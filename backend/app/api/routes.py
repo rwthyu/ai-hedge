@@ -314,24 +314,43 @@ def _df_to_chart_payload(df, is_intraday: bool) -> list[dict]:
                 "low": round(float(r["low"]), 4),
                 "close": round(float(r["close"]), 4),
                 "volume": round(float(r["volume"]), 2),
+                "ma5": round(float(r["ma5"]), 4),
+                "ma10": round(float(r["ma10"]), 4),
                 "ma20": round(float(r["ma20"]), 4),
                 "ma60": round(float(r["ma60"]), 4),
+                "ma120": round(float(r["ma120"]), 4),
+                "ema20": round(float(r["ema20"]), 4),
                 "ema50": round(float(r["ema50"]), 4),
                 "ema200": round(float(r["ema200"]), 4),
+                "boll_upper": round(float(r["boll_upper"]), 4),
+                "boll_mid": round(float(r["boll_mid"]), 4),
+                "boll_lower": round(float(r["boll_lower"]), 4),
+                "vwap": round(float(r["vwap"]), 4),
                 "macd": round(float(r["macd"]), 4),
                 "macd_signal": round(float(r["macd_signal"]), 4),
                 "macd_hist": round(float(r["macd_hist"]), 4),
                 "rsi14": round(float(r["rsi14"]), 2),
                 "adx14": round(float(r["adx14"]), 2),
+                "atr14": round(float(r["atr14"]), 4),
+                "kdj_k": round(float(r["kdj_k"]), 2),
+                "kdj_d": round(float(r["kdj_d"]), 2),
+                "kdj_j": round(float(r["kdj_j"]), 2),
+                "obv": round(float(r["obv"]), 2),
+                "cci20": round(float(r["cci20"]), 2),
             }
         )
     return rows
 
 
 @router.get("/market/indices")
-def get_major_indices(request: Request, refresh: bool = Query(False)):
-    """Daily candlesticks for S&P 500 (^GSPC), NASDAQ (^IXIC), and PHLX Semiconductor (^SOX)."""
+def get_major_indices(
+    request: Request,
+    interval: Literal["15m", "30m", "1H", "1D", "1W", "1M"] = Query("1D"),
+    refresh: bool = Query(False),
+):
+    """Synced timeframe candlesticks for S&P 500 (^GSPC), NASDAQ (^IXIC), and PHLX Semiconductor (^SOX)."""
     loader = request.app.state.data_loader
+    is_intraday = interval in ("15m", "30m", "1H")
     specs = [
         {"symbol": "^GSPC", "label": "标普 500 (S&P 500)"},
         {"symbol": "^IXIC", "label": "纳斯达克 (NASDAQ)"},
@@ -339,8 +358,8 @@ def get_major_indices(request: Request, refresh: bool = Query(False)):
     ]
     out = []
     for sp in specs:
-        df = loader.load_daily_ohlcv(sp["symbol"], years=10, force_refresh=refresh)
-        candles = _df_to_chart_payload(df, is_intraday=False)
+        df = loader.load_candles_for_interval(sp["symbol"], interval=interval, force_refresh=refresh)
+        candles = _df_to_chart_payload(df, is_intraday=is_intraday)
         last = candles[-1] if candles else None
         prev = candles[-2] if len(candles) >= 2 else last
         change_pct = (
@@ -352,6 +371,8 @@ def get_major_indices(request: Request, refresh: bool = Query(False)):
             {
                 "symbol": sp["symbol"],
                 "label": sp["label"],
+                "interval": interval,
+                "is_intraday": is_intraday,
                 "last_close": last["close"] if last else 0.0,
                 "change_pct": change_pct,
                 "candles": candles,

@@ -20,11 +20,38 @@ def compute_indicators_df(
     low = out["low"].astype(float)
     volume = out["volume"].astype(float)
 
+    out["ma5"] = close.rolling(5, min_periods=1).mean()
+    out["ma10"] = close.rolling(10, min_periods=1).mean()
     out["ma20"] = close.rolling(20, min_periods=1).mean()
     out["ma60"] = close.rolling(60, min_periods=1).mean()
+    out["ma120"] = close.rolling(120, min_periods=1).mean()
     out["ema20"] = close.ewm(span=ema_fast, adjust=False).mean()
     out["ema50"] = close.ewm(span=ema_slow, adjust=False).mean()
     out["ema200"] = close.ewm(span=200, adjust=False).mean()
+
+    # Bollinger Bands (20, 2)
+    bb_std = close.rolling(20, min_periods=1).std().fillna(0.0)
+    out["boll_mid"] = out["ma20"]
+    out["boll_upper"] = out["ma20"] + 2.0 * bb_std
+    out["boll_lower"] = out["ma20"] - 2.0 * bb_std
+
+    # Rolling 20-bar VWAP
+    typical = (high + low + close) / 3.0
+    vol_sum20 = volume.rolling(20, min_periods=1).sum().replace(0.0, np.nan)
+    out["vwap"] = ((typical * volume).rolling(20, min_periods=1).sum() / vol_sum20).bfill().fillna(close)
+
+    # KDJ (9, 3, 3)
+    low9 = low.rolling(9, min_periods=1).min()
+    high9 = high.rolling(9, min_periods=1).max()
+    rsv = (100.0 * (close - low9) / (high9 - low9).replace(0.0, np.nan)).fillna(50.0)
+    out["kdj_k"] = rsv.ewm(alpha=1.0 / 3.0, adjust=False).mean()
+    out["kdj_d"] = out["kdj_k"].ewm(alpha=1.0 / 3.0, adjust=False).mean()
+    out["kdj_j"] = 3.0 * out["kdj_k"] - 2.0 * out["kdj_d"]
+
+    # CCI (20)
+    tp_ma20 = typical.rolling(20, min_periods=1).mean()
+    mad20 = (typical - tp_ma20).abs().rolling(20, min_periods=1).mean().replace(0.0, np.nan)
+    out["cci20"] = ((typical - tp_ma20) / (0.015 * mad20)).fillna(0.0).clip(-400.0, 400.0)
 
     # RSI(14) Wilder smoothing
     delta = close.diff()
@@ -68,6 +95,7 @@ def compute_indicators_df(
     out["volume_ratio_20d"] = (volume / vol_ma20).fillna(1.0)
     direction = np.sign(close.diff().fillna(0.0))
     obv = (direction * volume).cumsum()
+    out["obv"] = obv
     obv_base = obv.shift(10).abs().replace(0.0, np.nan)
     out["obv_slope_10d"] = ((obv - obv.shift(10)) / obv_base).fillna(0.0).clip(-5.0, 5.0)
 

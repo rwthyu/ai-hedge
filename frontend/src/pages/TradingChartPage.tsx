@@ -29,16 +29,63 @@ const INTERVALS: { value: IntervalOpt; label: string }[] = [
   { value: '1M', label: '月K' },
 ];
 
+type OverlayKey =
+  | 'MA5'
+  | 'MA10'
+  | 'MA20'
+  | 'MA60'
+  | 'MA120'
+  | 'EMA20'
+  | 'EMA50'
+  | 'EMA200'
+  | 'BOLL'
+  | 'VWAP'
+  | 'VOLUME';
+
+type SubIndicatorKey = 'MACD' | 'RSI' | 'KDJ' | 'ADX' | 'ATR' | 'OBV' | 'CCI';
+
+const OVERLAY_OPTIONS: { key: OverlayKey; label: string; color: string }[] = [
+  { key: 'MA5', label: 'MA5', color: '#e2e8f0' },
+  { key: 'MA10', label: 'MA10', color: '#fde047' },
+  { key: 'MA20', label: 'MA20', color: '#f59e0b' },
+  { key: 'MA60', label: 'MA60', color: '#8b5cf6' },
+  { key: 'MA120', label: 'MA120', color: '#f97316' },
+  { key: 'EMA20', label: 'EMA20', color: '#34d399' },
+  { key: 'EMA50', label: 'EMA50', color: '#38bdf8' },
+  { key: 'EMA200', label: 'EMA200', color: '#ec4899' },
+  { key: 'BOLL', label: 'BOLL布林带', color: '#60a5fa' },
+  { key: 'VWAP', label: 'VWAP', color: '#fb7185' },
+  { key: 'VOLUME', label: '成交量', color: '#94a3b8' },
+];
+
+const SUB_INDICATOR_OPTIONS: { key: SubIndicatorKey; label: string; subtitle: string }[] = [
+  { key: 'MACD', label: 'MACD', subtitle: 'MACD (12, 26, 9) · 蓝线 DIF / 橙线 DEA / 红绿柱' },
+  { key: 'RSI', label: 'RSI(14)', subtitle: 'RSI (14) · 虚线 70 超买 / 30 超卖' },
+  { key: 'KDJ', label: 'KDJ(9,3,3)', subtitle: 'KDJ (9, 3, 3) · 蓝 K / 橙 D / 紫 J' },
+  { key: 'ADX', label: 'ADX(14)', subtitle: 'ADX (14) 趋势强度 · 虚线 25 强趋势阈值' },
+  { key: 'ATR', label: 'ATR(14)', subtitle: 'ATR (14) 真实波动幅度（止损距离参考）' },
+  { key: 'OBV', label: 'OBV', subtitle: 'OBV 能量潮（量价背离监测）' },
+  { key: 'CCI', label: 'CCI(20)', subtitle: 'CCI (20) 顺势指标 · 虚线 +100 / -100' },
+];
+
 const MiniIndexChart: React.FC<{
   indexData: any;
-  onSelect: (sym: string) => void;
-}> = ({ indexData, onSelect }) => {
+  intervalLabel: string;
+  onDoubleSelect: (sym: string) => void;
+}> = ({ indexData, intervalLabel, onDoubleSelect }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const savedRangeRef = useRef<LogicalRange | null>(null);
+  const lastIvRef = useRef<string>('');
 
   useEffect(() => {
     const el = containerRef.current;
     if (!el || !indexData?.candles?.length) return;
+
+    const ivKey = `${indexData.symbol}_${indexData.interval || '1D'}`;
+    if (lastIvRef.current !== ivKey) {
+      savedRangeRef.current = null;
+      lastIvRef.current = ivKey;
+    }
 
     const chart = createChart(el, {
       width: el.clientWidth,
@@ -53,7 +100,7 @@ const MiniIndexChart: React.FC<{
         horzLines: { color: '#1d273b' },
       },
       rightPriceScale: { borderColor: '#253047' },
-      timeScale: { borderColor: '#253047', timeVisible: false },
+      timeScale: { borderColor: '#253047', timeVisible: Boolean(indexData.is_intraday) },
     });
 
     const candles = indexData.candles;
@@ -110,12 +157,15 @@ const MiniIndexChart: React.FC<{
   return (
     <div
       className="card"
-      style={{ cursor: 'pointer', padding: '12px 14px' }}
-      onClick={() => onSelect(indexData.symbol)}
-      title="点击在下方主图放大查看"
+      style={{ padding: '12px 14px', userSelect: 'none' }}
+      onDoubleClick={() => onDoubleSelect(indexData.symbol)}
+      title="双击转到下方主图放大查看"
     >
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', marginBottom: 6 }}>
-        <b style={{ fontSize: 13 }}>{indexData.label}</b>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+          <b style={{ fontSize: 13 }}>{indexData.label}</b>
+          <span className="badge badge-blue" style={{ fontSize: 10 }}>{intervalLabel}</span>
+        </div>
         <div style={{ fontSize: 13 }}>
           <b>{indexData.last_close?.toLocaleString()}</b>{' '}
           <span className={isUp ? 'pos' : 'neg'} style={{ fontWeight: 600 }}>
@@ -147,20 +197,53 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
   >([]);
   const [showDropdown, setShowDropdown] = useState(false);
 
-  // Indicator toggles
-  const [showMA20, setShowMA20] = useState(true);
-  const [showMA60, setShowMA60] = useState(true);
-  const [showEMA50, setShowEMA50] = useState(false);
-  const [showEMA200, setShowEMA200] = useState(false);
-  const [showVolume, setShowVolume] = useState(true);
-  const [showMACD, setShowMACD] = useState(true);
-  const [showRSI, setShowRSI] = useState(true);
-  const [showADX, setShowADX] = useState(false);
+  // Customer-selectable Overlays & Sub-Indicators (persisted to localStorage)
+  const [activeOverlays, setActiveOverlays] = useState<OverlayKey[]>(() => {
+    try {
+      const saved = localStorage.getItem('tv_overlays');
+      if (saved) return JSON.parse(saved);
+    } catch {
+      // ignore
+    }
+    return ['MA20', 'MA60', 'VOLUME'];
+  });
+
+  const [activeSubs, setActiveSubs] = useState<SubIndicatorKey[]>(() => {
+    try {
+      const saved = localStorage.getItem('tv_sub_indicators');
+      if (saved) return JSON.parse(saved);
+    } catch {
+      // ignore
+    }
+    return ['MACD', 'RSI'];
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('tv_overlays', JSON.stringify(activeOverlays));
+    } catch {
+      // ignore
+    }
+  }, [activeOverlays]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('tv_sub_indicators', JSON.stringify(activeSubs));
+    } catch {
+      // ignore
+    }
+  }, [activeSubs]);
+
+  const toggleOverlay = (k: OverlayKey) => {
+    setActiveOverlays((prev) => (prev.includes(k) ? prev.filter((x) => x !== k) : [...prev, k]));
+  };
+
+  const toggleSub = (k: SubIndicatorKey) => {
+    setActiveSubs((prev) => (prev.includes(k) ? prev.filter((x) => x !== k) : [...prev, k]));
+  };
 
   const mainChartRef = useRef<HTMLDivElement | null>(null);
-  const macdChartRef = useRef<HTMLDivElement | null>(null);
-  const rsiChartRef = useRef<HTMLDivElement | null>(null);
-  const adxChartRef = useRef<HTMLDivElement | null>(null);
+  const subChartRefs = useRef<Record<string, HTMLDivElement | null>>({});
 
   // Preserve zoom/pan range across live refreshes (only reset when symbol/interval changes)
   const savedRangeRef = useRef<LogicalRange | null>(null);
@@ -170,18 +253,14 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
     if (initialSymbol) setSymbol(initialSymbol);
   }, [initialSymbol]);
 
-  const loadIndices = async (forceRefresh = false) => {
+  const loadIndices = async (iv: IntervalOpt, forceRefresh = false) => {
     try {
-      const res = await api.getMarketIndices(forceRefresh);
+      const res = await api.getMarketIndices(iv, forceRefresh);
       setIndices(res.indices || []);
     } catch {
       // ignore transient error
     }
   };
-
-  useEffect(() => {
-    loadIndices(false);
-  }, []);
 
   const loadCandles = async (sym: string, iv: IntervalOpt, forceRefresh = false) => {
     setLoading(true);
@@ -194,6 +273,7 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
     }
   };
 
+  // Sync BOTH main chart and top 3 US indices whenever symbol or timeframe changes
   useEffect(() => {
     const viewKey = `${symbol}_${interval}`;
     if (lastViewKeyRef.current !== viewKey) {
@@ -203,12 +283,16 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
     loadCandles(symbol, interval, false);
   }, [symbol, interval]);
 
+  useEffect(() => {
+    loadIndices(interval, false);
+  }, [interval]);
+
   // Live auto-refresh timer (pulls fresh live bars without resetting zoom)
   useEffect(() => {
     if (autoRefreshSec <= 0) return;
     const timer = window.setInterval(() => {
       loadCandles(symbol, interval, true);
-      loadIndices(true);
+      loadIndices(interval, true);
     }, autoRefreshSec * 1000);
     return () => window.clearInterval(timer);
   }, [symbol, interval, autoRefreshSec]);
@@ -222,14 +306,14 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
     return () => window.clearTimeout(timer);
   }, [query, showDropdown]);
 
-  // Unified synchronized rendering of Main Candlestick + MACD + RSI + ADX charts
+  // Unified synchronized rendering of Main Candlestick + Customer-Selected Sub-Indicators
   useEffect(() => {
     const mainEl = mainChartRef.current;
     if (!mainEl || !chartPayload?.candles?.length) return;
 
     const candles = chartPayload.candles;
     const isIntraday = Boolean(chartPayload.is_intraday);
-    const activeCharts: IChartApi[] = [];
+    const activeCharts: { chart: IChartApi; el: HTMLDivElement }[] = [];
 
     const makeBaseOpts = (el: HTMLDivElement, height: number) => ({
       width: el.clientWidth,
@@ -243,7 +327,7 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
         horzLines: { color: '#1b2436' },
       },
       crosshair: { mode: 0 },
-      rightPriceScale: { borderColor: '#253047', minimumWidth: 68 },
+      rightPriceScale: { borderColor: '#253047', minimumWidth: 72 },
       timeScale: {
         borderColor: '#253047',
         timeVisible: isIntraday,
@@ -252,7 +336,7 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
 
     // 1. Main Candlestick Chart
     const mainChart = createChart(mainEl, makeBaseOpts(mainEl, 410));
-    activeCharts.push(mainChart);
+    activeCharts.push({ chart: mainChart, el: mainEl });
 
     const candleSeries = mainChart.addSeries(CandlestickSeries, {
       upColor: '#10b981',
@@ -271,7 +355,7 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
       })),
     );
 
-    if (showVolume) {
+    if (activeOverlays.includes('VOLUME')) {
       const volSeries = mainChart.addSeries(HistogramSeries, {
         priceFormat: { type: 'volume' },
         priceScaleId: 'vol',
@@ -288,91 +372,120 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
       );
     }
 
-    if (showMA20) {
-      const s = mainChart.addSeries(LineSeries, { color: '#f59e0b', lineWidth: 2, title: 'MA20' });
-      s.setData(candles.map((c: any) => ({ time: c.time as Time, value: c.ma20 })));
-    }
-    if (showMA60) {
-      const s = mainChart.addSeries(LineSeries, { color: '#8b5cf6', lineWidth: 2, title: 'MA60' });
-      s.setData(candles.map((c: any) => ({ time: c.time as Time, value: c.ma60 })));
-    }
-    if (showEMA50) {
-      const s = mainChart.addSeries(LineSeries, { color: '#38bdf8', lineWidth: 1, title: 'EMA50' });
-      s.setData(candles.map((c: any) => ({ time: c.time as Time, value: c.ema50 })));
-    }
-    if (showEMA200) {
-      const s = mainChart.addSeries(LineSeries, { color: '#ec4899', lineWidth: 1, title: 'EMA200' });
-      s.setData(candles.map((c: any) => ({ time: c.time as Time, value: c.ema200 })));
+    const lineMap: { key: OverlayKey; field: string; color: string; width?: 1 | 2 }[] = [
+      { key: 'MA5', field: 'ma5', color: '#e2e8f0', width: 1 },
+      { key: 'MA10', field: 'ma10', color: '#fde047', width: 1 },
+      { key: 'MA20', field: 'ma20', color: '#f59e0b', width: 2 },
+      { key: 'MA60', field: 'ma60', color: '#8b5cf6', width: 2 },
+      { key: 'MA120', field: 'ma120', color: '#f97316', width: 1 },
+      { key: 'EMA20', field: 'ema20', color: '#34d399', width: 1 },
+      { key: 'EMA50', field: 'ema50', color: '#38bdf8', width: 1 },
+      { key: 'EMA200', field: 'ema200', color: '#ec4899', width: 1 },
+      { key: 'VWAP', field: 'vwap', color: '#fb7185', width: 2 },
+    ];
+    lineMap.forEach((cfg) => {
+      if (activeOverlays.includes(cfg.key)) {
+        const s = mainChart.addSeries(LineSeries, {
+          color: cfg.color,
+          lineWidth: cfg.width || 1,
+          title: cfg.key,
+        });
+        s.setData(candles.map((c: any) => ({ time: c.time as Time, value: c[cfg.field] })));
+      }
+    });
+
+    if (activeOverlays.includes('BOLL')) {
+      const up = mainChart.addSeries(LineSeries, { color: 'rgba(96,165,250,0.75)', lineWidth: 1, lineStyle: 2, title: 'BOLL UP' });
+      const mid = mainChart.addSeries(LineSeries, { color: 'rgba(96,165,250,0.45)', lineWidth: 1, title: 'BOLL MID' });
+      const dn = mainChart.addSeries(LineSeries, { color: 'rgba(96,165,250,0.75)', lineWidth: 1, lineStyle: 2, title: 'BOLL DN' });
+      up.setData(candles.map((c: any) => ({ time: c.time as Time, value: c.boll_upper })));
+      mid.setData(candles.map((c: any) => ({ time: c.time as Time, value: c.boll_mid })));
+      dn.setData(candles.map((c: any) => ({ time: c.time as Time, value: c.boll_lower })));
     }
 
-    // 2. MACD Sub-chart
-    if (showMACD && macdChartRef.current) {
-      const macdChart = createChart(macdChartRef.current, makeBaseOpts(macdChartRef.current, 150));
-      activeCharts.push(macdChart);
-      const hist = macdChart.addSeries(HistogramSeries, {});
-      const dif = macdChart.addSeries(LineSeries, { color: '#3b82f6', lineWidth: 1 });
-      const dea = macdChart.addSeries(LineSeries, { color: '#f59e0b', lineWidth: 1 });
-      hist.setData(
-        candles.map((c: any) => ({
-          time: c.time as Time,
-          value: c.macd_hist,
-          color: c.macd_hist >= 0 ? 'rgba(16,185,129,0.65)' : 'rgba(239,68,68,0.65)',
-        })),
-      );
-      dif.setData(candles.map((c: any) => ({ time: c.time as Time, value: c.macd })));
-      dea.setData(candles.map((c: any) => ({ time: c.time as Time, value: c.macd_signal })));
-    }
+    // 2. Dynamic Customer-Selected Sub-Charts
+    activeSubs.forEach((subKey) => {
+      const el = subChartRefs.current[subKey];
+      if (!el) return;
+      const chart = createChart(el, makeBaseOpts(el, subKey === 'MACD' ? 150 : 135));
+      activeCharts.push({ chart, el });
 
-    // 3. RSI(14) Sub-chart
-    if (showRSI && rsiChartRef.current) {
-      const rsiChart = createChart(rsiChartRef.current, makeBaseOpts(rsiChartRef.current, 135));
-      activeCharts.push(rsiChart);
-      const rsi = rsiChart.addSeries(LineSeries, { color: '#a855f7', lineWidth: 2 });
-      const ob = rsiChart.addSeries(LineSeries, { color: 'rgba(239,68,68,0.45)', lineWidth: 1, lineStyle: 2 });
-      const os = rsiChart.addSeries(LineSeries, { color: 'rgba(16,185,129,0.45)', lineWidth: 1, lineStyle: 2 });
-      rsi.setData(candles.map((c: any) => ({ time: c.time as Time, value: c.rsi14 })));
-      ob.setData(candles.map((c: any) => ({ time: c.time as Time, value: 70 })));
-      os.setData(candles.map((c: any) => ({ time: c.time as Time, value: 30 })));
-    }
+      if (subKey === 'MACD') {
+        const hist = chart.addSeries(HistogramSeries, {});
+        const dif = chart.addSeries(LineSeries, { color: '#3b82f6', lineWidth: 1 });
+        const dea = chart.addSeries(LineSeries, { color: '#f59e0b', lineWidth: 1 });
+        hist.setData(
+          candles.map((c: any) => ({
+            time: c.time as Time,
+            value: c.macd_hist,
+            color: c.macd_hist >= 0 ? 'rgba(16,185,129,0.65)' : 'rgba(239,68,68,0.65)',
+          })),
+        );
+        dif.setData(candles.map((c: any) => ({ time: c.time as Time, value: c.macd })));
+        dea.setData(candles.map((c: any) => ({ time: c.time as Time, value: c.macd_signal })));
+      } else if (subKey === 'RSI') {
+        const rsi = chart.addSeries(LineSeries, { color: '#a855f7', lineWidth: 2 });
+        const ob = chart.addSeries(LineSeries, { color: 'rgba(239,68,68,0.45)', lineWidth: 1, lineStyle: 2 });
+        const os = chart.addSeries(LineSeries, { color: 'rgba(16,185,129,0.45)', lineWidth: 1, lineStyle: 2 });
+        rsi.setData(candles.map((c: any) => ({ time: c.time as Time, value: c.rsi14 })));
+        ob.setData(candles.map((c: any) => ({ time: c.time as Time, value: 70 })));
+        os.setData(candles.map((c: any) => ({ time: c.time as Time, value: 30 })));
+      } else if (subKey === 'KDJ') {
+        const k = chart.addSeries(LineSeries, { color: '#3b82f6', lineWidth: 1 });
+        const d = chart.addSeries(LineSeries, { color: '#f59e0b', lineWidth: 1 });
+        const j = chart.addSeries(LineSeries, { color: '#c084fc', lineWidth: 2 });
+        k.setData(candles.map((c: any) => ({ time: c.time as Time, value: c.kdj_k })));
+        d.setData(candles.map((c: any) => ({ time: c.time as Time, value: c.kdj_d })));
+        j.setData(candles.map((c: any) => ({ time: c.time as Time, value: c.kdj_j })));
+      } else if (subKey === 'ADX') {
+        const adx = chart.addSeries(LineSeries, { color: '#22d3ee', lineWidth: 2 });
+        const ref25 = chart.addSeries(LineSeries, { color: 'rgba(245,158,11,0.45)', lineWidth: 1, lineStyle: 2 });
+        adx.setData(candles.map((c: any) => ({ time: c.time as Time, value: c.adx14 })));
+        ref25.setData(candles.map((c: any) => ({ time: c.time as Time, value: 25 })));
+      } else if (subKey === 'ATR') {
+        const atr = chart.addSeries(LineSeries, { color: '#fb923c', lineWidth: 2 });
+        atr.setData(candles.map((c: any) => ({ time: c.time as Time, value: c.atr14 })));
+      } else if (subKey === 'OBV') {
+        const obv = chart.addSeries(LineSeries, { color: '#34d399', lineWidth: 2 });
+        obv.setData(candles.map((c: any) => ({ time: c.time as Time, value: c.obv })));
+      } else if (subKey === 'CCI') {
+        const cci = chart.addSeries(LineSeries, { color: '#f472b6', lineWidth: 2 });
+        const p100 = chart.addSeries(LineSeries, { color: 'rgba(239,68,68,0.45)', lineWidth: 1, lineStyle: 2 });
+        const m100 = chart.addSeries(LineSeries, { color: 'rgba(16,185,129,0.45)', lineWidth: 1, lineStyle: 2 });
+        cci.setData(candles.map((c: any) => ({ time: c.time as Time, value: c.cci20 })));
+        p100.setData(candles.map((c: any) => ({ time: c.time as Time, value: 100 })));
+        m100.setData(candles.map((c: any) => ({ time: c.time as Time, value: -100 })));
+      }
+    });
 
-    // 4. ADX(14) Sub-chart
-    if (showADX && adxChartRef.current) {
-      const adxChart = createChart(adxChartRef.current, makeBaseOpts(adxChartRef.current, 135));
-      activeCharts.push(adxChart);
-      const adx = adxChart.addSeries(LineSeries, { color: '#22d3ee', lineWidth: 2 });
-      const ref25 = adxChart.addSeries(LineSeries, { color: 'rgba(245,158,11,0.45)', lineWidth: 1, lineStyle: 2 });
-      adx.setData(candles.map((c: any) => ({ time: c.time as Time, value: c.adx14 })));
-      ref25.setData(candles.map((c: any) => ({ time: c.time as Time, value: 25 })));
-    }
-
-    // Apply initial or preserved visible logical range (show recent ~140 bars initially, zoom out for 10y+ history!)
+    // Apply initial or preserved visible logical range
     const initialRange =
       savedRangeRef.current ||
       ({
         from: Math.max(0, candles.length - 140),
         to: candles.length + 4,
       } as unknown as LogicalRange);
-    activeCharts.forEach((ch) => {
+    activeCharts.forEach(({ chart }) => {
       try {
-        ch.timeScale().setVisibleLogicalRange(initialRange);
+        chart.timeScale().setVisibleLogicalRange(initialRange);
       } catch {
-        ch.timeScale().fitContent();
+        chart.timeScale().fitContent();
       }
     });
 
-    // Bidirectional real-time TimeScale sync across Main + MACD + RSI + ADX
+    // Bidirectional real-time TimeScale sync across Main + ALL selected sub-charts
     let isSyncing = false;
-    activeCharts.forEach((srcChart) => {
+    activeCharts.forEach(({ chart: srcChart }) => {
       srcChart.timeScale().subscribeVisibleLogicalRangeChange((range) => {
         if (isSyncing || !range) return;
         isSyncing = true;
         savedRangeRef.current = range;
-        activeCharts.forEach((target) => {
+        activeCharts.forEach(({ chart: target }) => {
           if (target !== srcChart) {
             try {
               target.timeScale().setVisibleLogicalRange(range);
             } catch {
-              // ignore out-of-bound transient range
+              // ignore transient range
             }
           }
         });
@@ -381,25 +494,24 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
     });
 
     const onResize = () => {
-      const containers = [mainChartRef.current, macdChartRef.current, rsiChartRef.current, adxChartRef.current];
-      activeCharts.forEach((ch, idx) => {
-        const c = containers[idx] || mainChartRef.current;
-        if (c) ch.applyOptions({ width: c.clientWidth });
+      activeCharts.forEach(({ chart, el }) => {
+        if (el) chart.applyOptions({ width: el.clientWidth });
       });
     };
     window.addEventListener('resize', onResize);
 
     return () => {
       window.removeEventListener('resize', onResize);
-      activeCharts.forEach((ch) => ch.remove());
+      activeCharts.forEach(({ chart }) => chart.remove());
     };
-  }, [chartPayload, showMA20, showMA60, showEMA50, showEMA200, showVolume, showMACD, showRSI, showADX]);
+  }, [chartPayload, activeOverlays, activeSubs]);
 
   const currentSym = (chartPayload?.symbol || symbol).toUpperCase();
   const isIndex = currentSym.startsWith('^');
   const inStocks = Boolean(config?.universe.stocks.includes(currentSym));
   const inEtfs = Boolean(config?.universe.etfs.includes(currentSym));
   const inPool = inStocks || inEtfs;
+  const intervalLabel = INTERVALS.find((x) => x.value === interval)?.label || interval;
 
   const handleTogglePool = async () => {
     if (!config || isIndex) return;
@@ -435,15 +547,22 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
 
   return (
     <div className="grid" style={{ gap: 16 }}>
-      {/* Upper Section: S&P 500, NASDAQ, PHLX Semiconductor Daily K-Line */}
+      {/* Upper Section: S&P 500, NASDAQ, PHLX Semiconductor synced with timeframe */}
       <div>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
-          <h2 style={{ margin: 0, fontSize: 15 }}>美股三大风向标日 K (标普 500 · 纳斯达克 · 费城半导体)</h2>
-          <span className="metric-label">橙线 MA20 · 紫线 MA60 · 点击指数卡片可在下方主图放大</span>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10, flexWrap: 'wrap', gap: 8 }}>
+          <h2 style={{ margin: 0, fontSize: 15 }}>
+            美股三大风向标（同步当前周期：{intervalLabel}）
+          </h2>
+          <span className="metric-label">橙线 MA20 · 紫线 MA60 · 支持滚轮缩放 · <b>双击任意指数转到下方主图放大</b></span>
         </div>
         <div className="grid" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: 14 }}>
           {indices.map((idx) => (
-            <MiniIndexChart key={idx.symbol} indexData={idx} onSelect={selectSymbol} />
+            <MiniIndexChart
+              key={idx.symbol}
+              indexData={idx}
+              intervalLabel={intervalLabel}
+              onDoubleSelect={selectSymbol}
+            />
           ))}
         </div>
       </div>
@@ -458,13 +577,12 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
             alignItems: 'center',
             flexWrap: 'wrap',
             gap: 12,
-            marginBottom: 14,
+            marginBottom: 12,
             paddingBottom: 12,
             borderBottom: '1px solid var(--border)',
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-            {/* Autocomplete Search Input */}
             <div style={{ position: 'relative', width: 280 }}>
               <div
                 style={{
@@ -549,7 +667,6 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
               )}
             </div>
 
-            {/* Active Ticker Title & Full Company Name */}
             <div>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                 <span style={{ fontSize: 20, fontWeight: 700 }}>{currentSym}</span>
@@ -571,7 +688,7 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
               </div>
               <div className="metric-label">
                 {chartPayload?.sector ? `行业/类别：${chartPayload.sector} · ` : ''}
-                已加载 {chartPayload?.candles?.length || 0} 根 K 线（滚轮缩放可查看多年完整历史）
+                已加载 {chartPayload?.candles?.length || 0} 根 K 线
                 {lastUpdated ? ` · 更新于 ${lastUpdated}` : ''}
               </div>
             </div>
@@ -589,7 +706,6 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
                 borderRadius: 8,
                 fontSize: 12,
               }}
-              title="自动拉取最新实时 K 线与指标"
             >
               <option value={15}>● 实时刷新 15s</option>
               <option value={30}>● 实时刷新 30s</option>
@@ -618,7 +734,7 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
               disabled={loading}
               onClick={() => {
                 loadCandles(symbol, interval, true);
-                loadIndices(true);
+                loadIndices(interval, true);
               }}
             >
               <RefreshCw size={14} /> 立即刷新实时数据
@@ -626,84 +742,104 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
           </div>
         </div>
 
-        {/* Toolbar Row 2: Timeframe Selector + Indicator Toggles */}
+        {/* Toolbar Row 2: Timeframe Selector (syncs BOTH Main + Top 3 Indices) */}
+        <div style={{ display: 'flex', gap: 6, marginBottom: 10, flexWrap: 'wrap', alignItems: 'center' }}>
+          <span className="metric-label" style={{ marginRight: 4 }}>周期联动：</span>
+          {INTERVALS.map((iv) => (
+            <button
+              key={iv.value}
+              className={`btn ${interval === iv.value ? 'btn-primary' : ''}`}
+              style={{ padding: '5px 11px', fontSize: 12 }}
+              onClick={() => setIntervalOpt(iv.value)}
+            >
+              {iv.label}
+            </button>
+          ))}
+        </div>
+
+        {/* Toolbar Row 3: Customer-Selectable Main Overlays & Sub-Indicators */}
         <div
           style={{
             display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            flexWrap: 'wrap',
-            gap: 10,
+            flexDirection: 'column',
+            gap: 8,
             marginBottom: 12,
+            padding: '10px 12px',
+            background: 'var(--bg-elevated)',
+            borderRadius: 8,
           }}
         >
-          <div style={{ display: 'flex', gap: 6 }}>
-            {INTERVALS.map((iv) => (
-              <button
-                key={iv.value}
-                className={`btn ${interval === iv.value ? 'btn-primary' : ''}`}
-                style={{ padding: '5px 11px', fontSize: 12 }}
-                onClick={() => setIntervalOpt(iv.value)}
-              >
-                {iv.label}
-              </button>
-            ))}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 12 }}>
+            <span className="metric-label" style={{ minWidth: 62 }}>主图自选：</span>
+            {OVERLAY_OPTIONS.map((opt) => {
+              const on = activeOverlays.includes(opt.key);
+              return (
+                <button
+                  key={opt.key}
+                  onClick={() => toggleOverlay(opt.key)}
+                  style={{
+                    padding: '3px 9px',
+                    borderRadius: 6,
+                    border: `1px solid ${on ? opt.color : 'var(--border)'}`,
+                    background: on ? 'rgba(59,130,246,0.16)' : 'transparent',
+                    color: on ? opt.color : 'var(--text-muted)',
+                    fontSize: 12,
+                    cursor: 'pointer',
+                  }}
+                >
+                  {on ? '✓ ' : '+ '}
+                  {opt.label}
+                </button>
+              );
+            })}
           </div>
 
-          <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', fontSize: 12, color: 'var(--text-muted)' }}>
-            <label style={{ cursor: 'pointer' }}>
-              <input type="checkbox" checked={showMA20} onChange={(e) => setShowMA20(e.target.checked)} />{' '}
-              <span style={{ color: '#f59e0b' }}>MA20</span>
-            </label>
-            <label style={{ cursor: 'pointer' }}>
-              <input type="checkbox" checked={showMA60} onChange={(e) => setShowMA60(e.target.checked)} />{' '}
-              <span style={{ color: '#8b5cf6' }}>MA60</span>
-            </label>
-            <label style={{ cursor: 'pointer' }}>
-              <input type="checkbox" checked={showEMA50} onChange={(e) => setShowEMA50(e.target.checked)} />{' '}
-              <span style={{ color: '#38bdf8' }}>EMA50</span>
-            </label>
-            <label style={{ cursor: 'pointer' }}>
-              <input type="checkbox" checked={showEMA200} onChange={(e) => setShowEMA200(e.target.checked)} />{' '}
-              <span style={{ color: '#ec4899' }}>EMA200</span>
-            </label>
-            <label style={{ cursor: 'pointer' }}>
-              <input type="checkbox" checked={showVolume} onChange={(e) => setShowVolume(e.target.checked)} /> 成交量
-            </label>
-            <label style={{ cursor: 'pointer' }}>
-              <input type="checkbox" checked={showMACD} onChange={(e) => setShowMACD(e.target.checked)} /> MACD
-            </label>
-            <label style={{ cursor: 'pointer' }}>
-              <input type="checkbox" checked={showRSI} onChange={(e) => setShowRSI(e.target.checked)} /> RSI(14)
-            </label>
-            <label style={{ cursor: 'pointer' }}>
-              <input type="checkbox" checked={showADX} onChange={(e) => setShowADX(e.target.checked)} /> ADX(14)
-            </label>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 12 }}>
+            <span className="metric-label" style={{ minWidth: 62 }}>副图自选：</span>
+            {SUB_INDICATOR_OPTIONS.map((opt) => {
+              const on = activeSubs.includes(opt.key);
+              return (
+                <button
+                  key={opt.key}
+                  onClick={() => toggleSub(opt.key)}
+                  style={{
+                    padding: '3px 9px',
+                    borderRadius: 6,
+                    border: `1px solid ${on ? '#3b82f6' : 'var(--border)'}`,
+                    background: on ? 'rgba(59,130,246,0.2)' : 'transparent',
+                    color: on ? '#93c5fd' : 'var(--text-muted)',
+                    fontSize: 12,
+                    cursor: 'pointer',
+                  }}
+                >
+                  {on ? '✓ ' : '+ '}
+                  {opt.label}
+                </button>
+              );
+            })}
           </div>
         </div>
 
         {/* Main Candlestick Chart */}
         <div ref={mainChartRef} style={{ width: '100%', height: 410 }} />
 
-        {/* Sub-Charts (TimeScale 100% synced with Main Chart) */}
-        {showMACD && (
-          <div style={{ marginTop: 10 }}>
-            <div className="metric-label" style={{ marginBottom: 4 }}>MACD (12, 26, 9) · 蓝线 DIF / 橙线 DEA（已与主图同步缩放）</div>
-            <div ref={macdChartRef} style={{ width: '100%', height: 150 }} />
-          </div>
-        )}
-        {showRSI && (
-          <div style={{ marginTop: 10 }}>
-            <div className="metric-label" style={{ marginBottom: 4 }}>RSI (14) · 虚线 70 超买 / 30 超卖（已与主图同步缩放）</div>
-            <div ref={rsiChartRef} style={{ width: '100%', height: 135 }} />
-          </div>
-        )}
-        {showADX && (
-          <div style={{ marginTop: 10 }}>
-            <div className="metric-label" style={{ marginBottom: 4 }}>ADX (14) 趋势强度 · 虚线 25 强趋势阈值（已与主图同步缩放）</div>
-            <div ref={adxChartRef} style={{ width: '100%', height: 135 }} />
-          </div>
-        )}
+        {/* Dynamic Customer-Selected Sub-Charts (100% synced with Main Chart) */}
+        {activeSubs.map((subKey) => {
+          const meta = SUB_INDICATOR_OPTIONS.find((x) => x.key === subKey);
+          return (
+            <div key={subKey} style={{ marginTop: 10 }}>
+              <div className="metric-label" style={{ marginBottom: 4 }}>
+                {meta?.subtitle}（已与主图双向同步缩放）
+              </div>
+              <div
+                ref={(el) => {
+                  subChartRefs.current[subKey] = el;
+                }}
+                style={{ width: '100%', height: subKey === 'MACD' ? 150 : 135 }}
+              />
+            </div>
+          );
+        })}
       </div>
     </div>
   );
