@@ -60,6 +60,22 @@ BUILTIN_METADATA: dict[str, dict] = {
     "WMT": {"type": "stock", "name": "Walmart Inc.", "sector": "Consumer Defensive", "cap": 7.5e11, "pe": 38.0, "fpe": 34.0, "price": 93.0, "vol": 16e6},
     "PANW": {"type": "stock", "name": "Palo Alto Networks, Inc.", "sector": "Cybersecurity", "cap": 1.3e11, "pe": 52.0, "fpe": 44.0, "price": 392.0, "vol": 2.5e6},
     "CRWD": {"type": "stock", "name": "CrowdStrike Holdings, Inc.", "sector": "Cybersecurity", "cap": 8.8e10, "pe": 95.0, "fpe": 76.0, "price": 360.0, "vol": 3.8e6},
+    "HD": {"type": "stock", "name": "The Home Depot, Inc.", "sector": "Consumer Cyclical", "cap": 4.1e11, "pe": 27.5, "fpe": 25.2, "price": 412.0, "vol": 3.2e6},
+    "PG": {"type": "stock", "name": "Procter & Gamble Co.", "sector": "Consumer Defensive", "cap": 4.0e11, "pe": 26.8, "fpe": 24.5, "price": 170.0, "vol": 6.0e6},
+    "KO": {"type": "stock", "name": "The Coca-Cola Company", "sector": "Consumer Defensive", "cap": 2.7e11, "pe": 25.0, "fpe": 21.8, "price": 63.0, "vol": 14e6},
+    "UBER": {"type": "stock", "name": "Uber Technologies, Inc.", "sector": "Technology", "cap": 1.5e11, "pe": 32.0, "fpe": 26.0, "price": 72.0, "vol": 22e6},
+    "NOW": {"type": "stock", "name": "ServiceNow, Inc.", "sector": "Technology", "cap": 2.2e11, "pe": 78.0, "fpe": 62.0, "price": 1060.0, "vol": 1.2e6},
+    "AMAT": {"type": "stock", "name": "Applied Materials, Inc.", "sector": "Semiconductors", "cap": 1.4e11, "pe": 20.5, "fpe": 18.2, "price": 176.0, "vol": 6.5e6},
+    "LRCX": {"type": "stock", "name": "Lam Research Corporation", "sector": "Semiconductors", "cap": 1.0e11, "pe": 23.0, "fpe": 20.5, "price": 78.0, "vol": 11e6},
+    "KLAC": {"type": "stock", "name": "KLA Corporation", "sector": "Semiconductors", "cap": 9.2e10, "pe": 27.0, "fpe": 22.8, "price": 685.0, "vol": 1.1e6},
+    "BAC": {"type": "stock", "name": "Bank of America Corp.", "sector": "Financials", "cap": 3.5e11, "pe": 16.0, "fpe": 12.8, "price": 45.5, "vol": 36e6},
+    "GS": {"type": "stock", "name": "The Goldman Sachs Group", "sector": "Financials", "cap": 1.9e11, "pe": 16.8, "fpe": 14.5, "price": 595.0, "vol": 2.2e6},
+    "CAT": {"type": "stock", "name": "Caterpillar Inc.", "sector": "Industrials", "cap": 1.9e11, "pe": 18.5, "fpe": 17.8, "price": 395.0, "vol": 2.4e6},
+    "GE": {"type": "stock", "name": "GE Aerospace", "sector": "Industrials", "cap": 1.9e11, "pe": 34.0, "fpe": 31.0, "price": 178.0, "vol": 5.5e6},
+    "LMT": {"type": "stock", "name": "Lockheed Martin Corp.", "sector": "Defense", "cap": 1.2e11, "pe": 18.2, "fpe": 17.5, "price": 515.0, "vol": 1.3e6},
+    "CVX": {"type": "stock", "name": "Chevron Corporation", "sector": "Energy", "cap": 2.8e11, "pe": 16.5, "fpe": 14.2, "price": 156.0, "vol": 7.5e6},
+    "ABBV": {"type": "stock", "name": "AbbVie Inc.", "sector": "Healthcare", "cap": 3.1e11, "pe": 20.0, "fpe": 15.2, "price": 176.0, "vol": 5.8e6},
+    "MRK": {"type": "stock", "name": "Merck & Co., Inc.", "sector": "Healthcare", "cap": 2.5e11, "pe": 15.0, "fpe": 11.2, "price": 100.0, "vol": 10e6},
     "SOXX": {"type": "etf", "name": "iShares Semiconductor ETF", "sector": "Semiconductors ETF", "aum": 1.5e10, "exp": 0.0035, "price": 225.0, "vol": 4.5e6},
     "VOO": {"type": "etf", "name": "Vanguard S&P 500 ETF", "sector": "Broad Market ETF", "aum": 5.5e11, "exp": 0.0003, "price": 546.0, "vol": 5.2e6},
     "QQQM": {"type": "etf", "name": "Invesco NASDAQ 100 ETF", "sector": "Nasdaq-100 ETF", "aum": 3.8e10, "exp": 0.0015, "price": 212.0, "vol": 2.8e6},
@@ -228,6 +244,24 @@ class MarketDataLoader:
             for e in cfg.universe.etfs:
                 if e not in existing:
                     items.append((e, "etf"))
+        return items
+
+    def get_broad_us_universe(
+        self,
+        cfg: StrategyConfigModel,
+        include_etfs: bool = True,
+    ) -> list[tuple[str, Literal["stock", "etf"]]]:
+        """Broad liquid >= $5B US stock & ETF universe combining user's pool + curated S&P/Nasdaq leaders."""
+        items = self.get_active_universe(cfg)
+        seen = {s for s, _ in items}
+        for sym, info in BUILTIN_METADATA.items():
+            if sym.startswith("^") or sym in seen:
+                continue
+            atype: Literal["stock", "etf"] = "etf" if info.get("type") == "etf" else "stock"
+            if atype == "etf" and not include_etfs:
+                continue
+            items.append((sym, atype))
+            seen.add(sym)
         return items
 
     def load_daily_ohlcv(self, symbol: str, years: int = 5, force_refresh: bool = False) -> pd.DataFrame:

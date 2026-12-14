@@ -9,7 +9,7 @@ import {
   LogicalRange,
   Time,
 } from 'lightweight-charts';
-import { Search, Plus, Trash2, RefreshCw, PanelRightClose, PanelRightOpen } from 'lucide-react';
+import { Search, Plus, Trash2, RefreshCw, PanelRightClose, PanelRightOpen, Code2 } from 'lucide-react';
 import { api, StrategyConfig } from '../services/api';
 
 interface Props {
@@ -259,6 +259,81 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
         g.id === groupId ? { ...g, symbols: g.symbols.filter((x) => x !== sym) } : g,
       ),
     );
+  };
+
+  // Custom Formula Sub-Chart Indicators (TradingView / Futu style)
+  const [customIndList, setCustomIndList] = useState<any[]>([]);
+  const [activeCustomIds, setActiveCustomIds] = useState<string[]>([]);
+  const [customPlotData, setCustomPlotData] = useState<Record<string, any>>({});
+  const [showFormulaBox, setShowFormulaBox] = useState<boolean>(false);
+  const [formulaId, setFormulaId] = useState<string>('my_sub_formula');
+  const [formulaName, setFormulaName] = useState<string>('我的自定义副图指标');
+  const [formulaCode, setFormulaCode] = useState<string>(
+    `def compute(df):\n    dif = EMA(CLOSE, 10) - EMA(CLOSE, 30)\n    sig = EMA(dif, 9)\n    hist = dif - sig\n    return {\n        "signal": "buy" if dif.iloc[-1] > sig.iloc[-1] else "hold",\n        "reason": "自定义 EMA(10)-EMA(30) 动量",\n        "metrics": {"dif": round(float(dif.iloc[-1]), 3)},\n        "plots": [\n            {"name": "DIF", "type": "line", "color": "#38bdf8", "values": dif},\n            {"name": "SIG", "type": "line", "color": "#f59e0b", "values": sig},\n            {"name": "HIST", "type": "histogram", "color": "#10b981", "values": hist},\n        ],\n    }\n`,
+  );
+  const [formulaErr, setFormulaErr] = useState<string | null>(null);
+
+  const loadCustomIndicatorList = async () => {
+    try {
+      const res = await api.listCustomIndicators();
+      setCustomIndList(res.indicators || []);
+    } catch {
+      // ignore
+    }
+  };
+
+  useEffect(() => {
+    loadCustomIndicatorList();
+  }, []);
+
+  // Fetch plot series for every enabled custom sub-chart indicator
+  useEffect(() => {
+    if (activeCustomIds.length === 0) {
+      setCustomPlotData({});
+      return;
+    }
+    let cancelled = false;
+    Promise.all(
+      activeCustomIds.map((cid) =>
+        api
+          .previewCustomIndicator({ symbol, interval, indicator_id: cid })
+          .then((res) => [cid, res] as const)
+          .catch(() => [cid, null] as const),
+      ),
+    ).then((entries) => {
+      if (cancelled) return;
+      const next: Record<string, any> = {};
+      entries.forEach(([k, v]) => {
+        if (v) next[k] = v;
+      });
+      setCustomPlotData(next);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeCustomIds, symbol, interval, chartPayload]);
+
+  const handleSaveAndPlotFormula = async () => {
+    setFormulaErr(null);
+    try {
+      const saved = await api.saveCustomIndicator({
+        id: formulaId,
+        name: formulaName,
+        description: 'K线页贴入公式画副图',
+        code: formulaCode,
+        enabled: true,
+      });
+      await loadCustomIndicatorList();
+      const newId = saved.indicator.id;
+      setActiveCustomIds((prev) => (prev.includes(newId) ? prev : [...prev, newId]));
+      setShowFormulaBox(false);
+    } catch (e: any) {
+      setFormulaErr(e.message);
+    }
+  };
+
+  const toggleCustomSub = (cid: string) => {
+    setActiveCustomIds((prev) => (prev.includes(cid) ? prev.filter((x) => x !== cid) : [...prev, cid]));
   };
 
   // Autocomplete search state
@@ -529,6 +604,42 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
       }
     });
 
+    // 3. Custom Formula Sub-Charts (TradingView / Futu style, 100% synced!)
+    activeCustomIds.forEach((cid) => {
+      const el = subChartRefs.current[`custom_${cid}`];
+      const pdata = customPlotData[cid];
+      if (!el || !pdata?.times?.length || !pdata?.plots?.length) return;
+      const chart = createChart(el, makeBaseOpts(el, 150));
+      activeCharts.push({ chart, el });
+      pdata.plots.forEach((pl: any) => {
+        if (pl.type === 'histogram') {
+          const hs = chart.addSeries(HistogramSeries, { title: pl.name });
+          hs.setData(
+            pdata.times.map((t: any, idx: number) => {
+              const v = Number(pl.values[idx] ?? 0);
+              return {
+                time: t as Time,
+                value: v,
+                color: v >= 0 ? 'rgba(16,185,129,0.65)' : 'rgba(239,68,68,0.65)',
+              };
+            }),
+          );
+        } else {
+          const ls = chart.addSeries(LineSeries, {
+            color: pl.color || '#38bdf8',
+            lineWidth: 2,
+            title: pl.name,
+          });
+          ls.setData(
+            pdata.times.map((t: any, idx: number) => ({
+              time: t as Time,
+              value: Number(pl.values[idx] ?? 0),
+            })),
+          );
+        }
+      });
+    });
+
     // Apply initial or preserved visible logical range
     const initialRange =
       savedRangeRef.current ||
@@ -579,7 +690,7 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
       window.removeEventListener('resize', onResize);
       activeCharts.forEach(({ chart }) => chart.remove());
     };
-  }, [chartPayload, activeOverlays, activeSubs]);
+  }, [chartPayload, activeOverlays, activeSubs, activeCustomIds, customPlotData]);
 
   const currentSym = (chartPayload?.symbol || symbol).toUpperCase();
   const isIndex = currentSym.startsWith('^');
@@ -899,8 +1010,94 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
                 </button>
               );
             })}
+            {customIndList.map((ci) => {
+              const on = activeCustomIds.includes(ci.id);
+              return (
+                <button
+                  key={ci.id}
+                  onClick={() => toggleCustomSub(ci.id)}
+                  style={{
+                    padding: '3px 9px',
+                    borderRadius: 6,
+                    border: `1px solid ${on ? '#10b981' : 'var(--border)'}`,
+                    background: on ? 'rgba(16,185,129,0.2)' : 'transparent',
+                    color: on ? '#6ee7b7' : 'var(--text-muted)',
+                    fontSize: 12,
+                    cursor: 'pointer',
+                  }}
+                  title="自定义导入公式副图"
+                >
+                  {on ? '✓ ' : '+ '}
+                  {ci.name}
+                </button>
+              );
+            })}
+            <button
+              onClick={() => setShowFormulaBox((v) => !v)}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 4,
+                padding: '3px 9px',
+                borderRadius: 6,
+                border: '1px dashed #38bdf8',
+                background: showFormulaBox ? 'rgba(56,189,248,0.18)' : 'transparent',
+                color: '#38bdf8',
+                fontSize: 12,
+                cursor: 'pointer',
+              }}
+            >
+              <Code2 size={12} /> 贴入公式画副图
+            </button>
           </div>
         </div>
+
+        {/* Inline TradingView / Futu Style Formula Plotter Drawer */}
+        {showFormulaBox && (
+          <div
+            style={{
+              marginBottom: 12,
+              padding: 12,
+              borderRadius: 8,
+              border: '1px solid #38bdf8',
+              background: '#0f1523',
+            }}
+          >
+            <div style={{ display: 'flex', gap: 10, marginBottom: 8, flexWrap: 'wrap' }}>
+              <input
+                value={formulaId}
+                onChange={(e) => setFormulaId(e.target.value)}
+                placeholder="公式 ID (英文)"
+                style={{ background: 'var(--bg-elevated)', border: '1px solid var(--border)', color: 'var(--text)', padding: '6px 8px', borderRadius: 6, fontSize: 12 }}
+              />
+              <input
+                value={formulaName}
+                onChange={(e) => setFormulaName(e.target.value)}
+                placeholder="副图显示名称"
+                style={{ background: 'var(--bg-elevated)', border: '1px solid var(--border)', color: 'var(--text)', padding: '6px 8px', borderRadius: 6, fontSize: 12, minWidth: 200 }}
+              />
+              <button className="btn btn-primary" style={{ padding: '5px 12px', fontSize: 12 }} onClick={handleSaveAndPlotFormula}>
+                保存并画到副图
+              </button>
+            </div>
+            <textarea
+              rows={8}
+              value={formulaCode}
+              onChange={(e) => setFormulaCode(e.target.value)}
+              style={{
+                width: '100%',
+                background: 'var(--bg-elevated)',
+                border: '1px solid var(--border)',
+                color: 'var(--text)',
+                borderRadius: 6,
+                padding: 8,
+                fontFamily: 'Consolas, Menlo, monospace',
+                fontSize: 12,
+              }}
+            />
+            {formulaErr && <div className="neg" style={{ fontSize: 12, marginTop: 6 }}>{formulaErr}</div>}
+          </div>
+        )}
 
         {/* Split Area: Left = Main Candlestick + Sub-Charts, Right = Stock/ETF Watchlist Pool */}
         <div style={{ display: 'flex', gap: 14, alignItems: 'flex-start' }}>
@@ -921,6 +1118,32 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
                       subChartRefs.current[subKey] = el;
                     }}
                     style={{ width: '100%', height: subKey === 'MACD' ? 150 : 135 }}
+                  />
+                </div>
+              );
+            })}
+
+            {/* Custom Formula Sub-Charts */}
+            {activeCustomIds.map((cid) => {
+              const ciMeta = customIndList.find((x) => x.id === cid);
+              const pdata = customPlotData[cid];
+              return (
+                <div key={`custom_${cid}`} style={{ marginTop: 10 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+                    <div className="metric-label">
+                      自定义公式副图：{ciMeta?.name || cid}（已与主图双向同步缩放）
+                    </div>
+                    {pdata && (
+                      <span className={`badge ${pdata.signal === 'buy' ? 'badge-green' : pdata.signal === 'sell' ? 'badge-red' : 'badge-amber'}`}>
+                        信号: {String(pdata.signal).toUpperCase()} · {pdata.reason}
+                      </span>
+                    )}
+                  </div>
+                  <div
+                    ref={(el) => {
+                      subChartRefs.current[`custom_${cid}`] = el;
+                    }}
+                    style={{ width: '100%', height: 150 }}
                   />
                 </div>
               );

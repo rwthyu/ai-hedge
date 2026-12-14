@@ -10,6 +10,7 @@ import {
   PinOff,
   PanelLeftClose,
   PanelLeftOpen,
+  Filter,
 } from 'lucide-react';
 import { api, CouncilDecision, StrategyConfig } from './services/api';
 import { OverviewPage } from './pages/OverviewPage';
@@ -18,8 +19,9 @@ import { PatternLabPage } from './pages/PatternLabPage';
 import { AgentScoresPage } from './pages/AgentScoresPage';
 import { ExecutionPage } from './pages/ExecutionPage';
 import { TradingChartPage } from './pages/TradingChartPage';
+import { CandidatePoolPage } from './pages/CandidatePoolPage';
 
-type Tab = 'overview' | 'chart' | 'config' | 'pattern' | 'agents' | 'execution';
+type Tab = 'overview' | 'chart' | 'candidates' | 'config' | 'pattern' | 'agents' | 'execution';
 
 export const App: React.FC = () => {
   const [tab, setTab] = useState<Tab>('overview');
@@ -257,6 +259,9 @@ export const App: React.FC = () => {
         <button className={`nav-btn ${tab === 'chart' ? 'active' : ''}`} onClick={() => handleSelectTab('chart')}>
           <CandlestickChart size={16} /> 行情 K 线图
         </button>
+        <button className={`nav-btn ${tab === 'candidates' ? 'active' : ''}`} onClick={() => handleSelectTab('candidates')}>
+          <Filter size={16} /> 候选股票池
+        </button>
         <button className={`nav-btn ${tab === 'config' ? 'active' : ''}`} onClick={() => handleSelectTab('config')}>
           <Sliders size={16} /> 选股条件与动态规则
         </button>
@@ -292,6 +297,13 @@ export const App: React.FC = () => {
             config={config}
             initialSymbol={focusedSymbol}
             onSaveConfig={handleSaveConfig}
+          />
+        )}
+        {tab === 'candidates' && (
+          <CandidatePoolPage
+            config={config}
+            onSaveConfig={handleSaveConfig}
+            onOpenChart={handleOpenChart}
           />
         )}
         {tab === 'config' && (

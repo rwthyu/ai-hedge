@@ -9,6 +9,7 @@ def test_api_config_hot_update_scan_backtest_and_execution(tmp_path):
         db_path=tmp_path / "test.db",
         cache_dir=tmp_path / "cache",
         data_mode="synthetic",
+        custom_indicators_dir=tmp_path / "custom_inds",
     )
     client = TestClient(app)
 
@@ -69,3 +70,45 @@ def test_api_config_hot_update_scan_backtest_and_execution(tmp_path):
     s_resp = client.get("/api/market/search?q=Nvid")
     assert s_resp.status_code == 200
     assert any(item["symbol"] == "NVDA" for item in s_resp.json()["results"])
+
+    # 7. Custom indicator AST security guard, save & plot preview
+    bad_ind = client.post(
+        "/api/indicators/custom",
+        json={"id": "evil", "name": "Evil", "code": "import os\ndef compute(df): return {'signal':'buy'}"},
+    )
+    assert bad_ind.status_code == 400
+
+    good_code = (
+        "def compute(df):\n"
+        "    dif = EMA(CLOSE, 5) - EMA(CLOSE, 20)\n"
+        "    return {'signal': 'buy', 'reason': 'ok', 'metrics': {'dif': float(dif.iloc[-1])}, "
+        "'plots': [{'name': 'DIF', 'type': 'line', 'color': '#38bdf8', 'values': dif}]}\n"
+    )
+    save_ind = client.post(
+        "/api/indicators/custom",
+        json={"id": "my_fast_dif", "name": "My Fast DIF", "code": good_code},
+    )
+    assert save_ind.status_code == 200
+
+    prev_resp = client.post(
+        "/api/indicators/custom/preview",
+        json={"symbol": "NVDA", "interval": "1D", "indicator_id": "my_fast_dif"},
+    )
+    assert prev_resp.status_code == 200
+    assert prev_resp.json()["signal"] == "buy"
+    assert len(prev_resp.json()["plots"][0]["values"]) == len(prev_resp.json()["times"])
+
+    # 8. Candidate pool combinatorial screener (>= $5B + dynamic rules + 4 agents + custom indicator)
+    cand_resp = client.post(
+        "/api/candidates/screen",
+        json={
+            "scope": "current_universe",
+            "min_market_cap_b": 5.0,
+            "min_composite_score": -5.0,
+            "exclude_vetoed": False,
+            "required_custom_indicator_ids": ["my_fast_dif"],
+        },
+    )
+    assert cand_resp.status_code == 200
+    assert cand_resp.json()["matched_count"] >= 1
+    assert client.get("/api/candidates/latest").json()["result"]["matched_count"] >= 1

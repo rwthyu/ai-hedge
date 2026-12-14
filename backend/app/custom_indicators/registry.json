@@ -1,0 +1,8 @@
+{
+  "ema_momentum_cross": {
+    "id": "ema_momentum_cross",
+    "name": "双均线动量金叉 (示例公式)",
+    "description": "类富途/TradingView公式示例：计算 EMA(8)-EMA(21) 动量差与信号线，支持画副图并输出 buy/sell/hold 买卖信号。",
+    "enabled": true
+  }
+}

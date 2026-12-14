@@ -201,4 +201,17 @@ export const api = {
     req<{ results: { symbol: string; name: string; asset_type: 'stock' | 'etf'; sector: string }[] }>(
       `/api/market/search?q=${encodeURIComponent(q)}`,
     ),
+  listCustomIndicators: () =>
+    req<{ indicators: { id: string; name: string; description: string; code: string; enabled: boolean }[] }>(
+      '/api/indicators/custom',
+    ),
+  saveCustomIndicator: (payload: { id: string; name: string; description: string; code: string; enabled: boolean }) =>
+    req<{ indicator: any }>('/api/indicators/custom', { method: 'POST', body: JSON.stringify(payload) }),
+  deleteCustomIndicator: (id: string) =>
+    req<{ deleted: string }>(`/api/indicators/custom/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  previewCustomIndicator: (payload: { symbol: string; interval: string; indicator_id?: string; code?: string }) =>
+    req<any>('/api/indicators/custom/preview', { method: 'POST', body: JSON.stringify(payload) }),
+  screenCandidates: (payload: any) =>
+    req<any>('/api/candidates/screen', { method: 'POST', body: JSON.stringify(payload) }),
+  getLatestCandidates: () => req<{ result: any }>('/api/candidates/latest'),
 };

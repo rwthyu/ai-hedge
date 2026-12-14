@@ -12,6 +12,7 @@ from app.api.routes import router
 from app.core.agent_council import AgentCouncil
 from app.core.alpaca_broker import TradingBroker
 from app.core.config_manager import ConfigManager
+from app.core.custom_indicators import CustomIndicatorManager
 from app.core.data_loader import MarketDataLoader
 from app.core.orchestrator import QuantOrchestrator
 from app.storage.database import StorageDB
@@ -25,6 +26,7 @@ def create_app(
     db_path: Path | None = None,
     cache_dir: Path | None = None,
     data_mode: str | None = None,
+    custom_indicators_dir: Path | None = None,
 ) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -64,6 +66,7 @@ def create_app(
     app.state.council = council
     app.state.broker = broker
     app.state.orchestrator = orch
+    app.state.custom_indicators = CustomIndicatorManager(base_dir=custom_indicators_dir)
 
     app.include_router(router)
     return app

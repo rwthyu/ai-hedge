@@ -1,20 +1,24 @@
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
+from app.core.agent_council import TickerAnalysisState
 from app.core.alpaca_broker import BrokerError
-from app.core.data_loader import BUILTIN_METADATA
+from app.core.custom_indicators import CustomIndicatorError
+from app.core.data_loader import BUILTIN_METADATA, evaluate_liquidity_filter
 from app.core.indicators import build_technical_snapshot, compute_indicators_df
 from app.core.pattern_matcher import find_similar_patterns
 from app.core.rule_engine import (
     discover_strategy_plugins,
     evaluate_position_rules,
     evaluate_pullback_to_ma20_probability,
+    evaluate_rule_list,
 )
-from app.schemas.models import StrategyConfigModel
+from app.schemas.models import LiquidityFiltersConfig, StrategyConfigModel
 
 router = APIRouter(prefix="/api")
 
@@ -434,3 +438,262 @@ def get_market_candles(
 def search_market_tickers(request: Request, q: str = Query("")):
     loader = request.app.state.data_loader
     return {"results": loader.search_tickers(q, limit=12)}
+
+
+# ---------------------------------------------------------------------------
+# Custom Imported Indicators (Formula Code -> Screening + Sub-Chart Plotting)
+# ---------------------------------------------------------------------------
+
+
+class CustomIndicatorPayload(BaseModel):
+    id: str
+    name: str
+    description: str = ""
+    code: str
+    enabled: bool = True
+
+
+class CustomIndicatorPreviewRequest(BaseModel):
+    symbol: str = "AAPL"
+    interval: Literal["15m", "30m", "1H", "1D", "1W", "1M"] = "1D"
+    indicator_id: str | None = None
+    code: str | None = None
+
+
+@router.get("/indicators/custom")
+def list_custom_indicators(request: Request):
+    return {"indicators": request.app.state.custom_indicators.list_indicators()}
+
+
+@router.post("/indicators/custom")
+def save_custom_indicator(payload: CustomIndicatorPayload, request: Request):
+    try:
+        saved = request.app.state.custom_indicators.save_indicator(
+            indicator_id=payload.id,
+            name=payload.name,
+            description=payload.description,
+            code=payload.code,
+            enabled=payload.enabled,
+        )
+        return {"indicator": saved}
+    except CustomIndicatorError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.delete("/indicators/custom/{indicator_id}")
+def delete_custom_indicator(indicator_id: str, request: Request):
+    ok = request.app.state.custom_indicators.delete_indicator(indicator_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="未找到该自定义指标")
+    return {"deleted": indicator_id}
+
+
+@router.post("/indicators/custom/preview")
+def preview_custom_indicator(payload: CustomIndicatorPreviewRequest, request: Request):
+    loader = request.app.state.data_loader
+    mgr = request.app.state.custom_indicators
+    sym = payload.symbol.strip().upper()
+    df = loader.load_candles_for_interval(sym, interval=payload.interval)
+    ind_df = compute_indicators_df(df)
+    is_intraday = payload.interval in ("15m", "30m", "1H")
+    times = [int(ts.timestamp()) if is_intraday else str(ts)[:10] for ts in ind_df.index]
+
+    try:
+        if payload.code is not None:
+            res = mgr.execute_code(payload.code, ind_df)
+        elif payload.indicator_id:
+            res = mgr.execute_by_id(payload.indicator_id, ind_df)
+        else:
+            raise CustomIndicatorError("请提供 code 或 indicator_id")
+    except CustomIndicatorError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    return {
+        "symbol": sym,
+        "interval": payload.interval,
+        "is_intraday": is_intraday,
+        "times": times,
+        **res,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Candidate Stock Pool Combinatorial Screener (>= $5B + Dynamic Rules + 4 Agents + Custom Indicators)
+# ---------------------------------------------------------------------------
+
+
+class CandidateScreenRequest(BaseModel):
+    scope: Literal["broad_market", "current_universe"] = "broad_market"
+    min_market_cap_b: float = Field(5.0, ge=0.0)
+    min_avg_dollar_volume_m: float = Field(50.0, ge=0.0)
+    include_etfs: bool = True
+    require_above_ema50: bool = False
+    require_ma20_gt_ma60: bool = False
+    required_rule_ids: list[str] = Field(default_factory=list)
+    require_pattern_pass: bool = False
+    min_trend_score: float = Field(-5.0, ge=-5.0, le=5.0)
+    min_value_score: float = Field(-5.0, ge=-5.0, le=5.0)
+    min_event_score: float = Field(-5.0, ge=-5.0, le=5.0)
+    min_risk_score: float = Field(-5.0, ge=-5.0, le=5.0)
+    min_composite_score: float = Field(0.5, ge=-5.0, le=5.0)
+    exclude_vetoed: bool = True
+    required_custom_indicator_ids: list[str] = Field(default_factory=list)
+    max_candidates: int = Field(30, ge=1, le=100)
+
+
+@router.get("/candidates/latest")
+def get_latest_candidates(request: Request):
+    return {"result": request.app.state.db.load_kv("latest_candidates")}
+
+
+@router.post("/candidates/screen")
+async def screen_candidate_pool(payload: CandidateScreenRequest, request: Request):
+    cfg = request.app.state.config_manager.load()
+    loader = request.app.state.data_loader
+    council = request.app.state.council
+    custom_mgr = request.app.state.custom_indicators
+    db = request.app.state.db
+
+    universe = (
+        loader.get_broad_us_universe(cfg, include_etfs=payload.include_etfs)
+        if payload.scope == "broad_market"
+        else loader.get_active_universe(cfg)
+    )
+    benchmark_df = loader.load_daily_ohlcv(cfg.universe.benchmark)
+    liq_filters = LiquidityFiltersConfig(
+        min_market_cap_usd=payload.min_market_cap_b * 1e9,
+        min_avg_dollar_volume_usd=payload.min_avg_dollar_volume_m * 1e6,
+        min_avg_daily_volume=cfg.liquidity_filters.min_avg_daily_volume,
+        min_price_usd=cfg.liquidity_filters.min_price_usd,
+        include_etfs=payload.include_etfs,
+    )
+    fast_pattern_cfg = cfg.pattern_matching.model_copy(update={"use_dtw_rerank": False})
+    all_custom_inds = [c for c in custom_mgr.list_indicators() if c.get("enabled")]
+
+    candidates: list[dict] = []
+    scanned_count = 0
+    liquidity_passed_count = 0
+
+    for sym, asset_type in universe:
+        scanned_count += 1
+        df = loader.load_daily_ohlcv(sym)
+        meta = loader.load_metadata(sym, asset_type, df)
+        if not evaluate_liquidity_filter(meta, liq_filters).passed:
+            continue
+        liquidity_passed_count += 1
+
+        snap = build_technical_snapshot(
+            sym,
+            df,
+            filters=cfg.indicator_filters,
+            benchmark_df=benchmark_df,
+            atr_period=cfg.intraday_timing.atr_period,
+        )
+        if payload.require_above_ema50 and snap.close < snap.ema50:
+            continue
+        if payload.require_ma20_gt_ma60 and not (snap.ma20 > snap.ma60):
+            continue
+
+        matched_rules = evaluate_rule_list(cfg.dynamic_rules.rules, snap, stage="position_management")
+        matched_rule_ids = [r.id for r in matched_rules]
+        matched_rule_names = [r.name for r in matched_rules]
+        if any(req_id not in matched_rule_ids for req_id in payload.required_rule_ids):
+            continue
+
+        # Run custom imported indicators
+        ind_df = compute_indicators_df(df, benchmark_df=benchmark_df)
+        custom_signals: list[dict] = []
+        custom_signal_map: dict[str, str] = {}
+        for c_ind in all_custom_inds:
+            try:
+                c_res = custom_mgr.execute_code(c_ind["code"], ind_df)
+                custom_signal_map[c_ind["id"]] = c_res["signal"]
+                custom_signals.append(
+                    {
+                        "id": c_ind["id"],
+                        "name": c_ind["name"],
+                        "signal": c_res["signal"],
+                        "reason": c_res["reason"],
+                        "metrics": c_res["metrics"],
+                    }
+                )
+            except Exception:
+                continue
+
+        if any(custom_signal_map.get(cid) != "buy" for cid in payload.required_custom_indicator_ids):
+            continue
+
+        try:
+            pm = find_similar_patterns(sym, df, fast_pattern_cfg)
+        except ValueError:
+            continue
+        if payload.require_pattern_pass and not pm.passed:
+            continue
+
+        news = loader.load_news_events(sym, asset_type)
+        state = TickerAnalysisState(
+            symbol=sym,
+            metadata=meta,
+            technical=snap,
+            pattern=pm,
+            news=news,
+            config=cfg.agent_council,
+        )
+        decision = await council.evaluate_ticker(state)
+        if payload.exclude_vetoed and decision.veto_reason:
+            continue
+
+        v_map = {v.agent_name: v.score for v in decision.verdicts}
+        if v_map.get("trend_momentum", -5.0) < payload.min_trend_score:
+            continue
+        if v_map.get("value_fundamental", -5.0) < payload.min_value_score:
+            continue
+        if v_map.get("event_catalyst", -5.0) < payload.min_event_score:
+            continue
+        if v_map.get("risk_contrarian", -5.0) < payload.min_risk_score:
+            continue
+        if decision.composite_score < payload.min_composite_score:
+            continue
+
+        primary_stats = pm.horizon_stats.get(pm.primary_horizon)
+        candidates.append(
+            {
+                "symbol": sym,
+                "name": meta.name or sym,
+                "asset_type": meta.asset_type,
+                "sector": meta.sector,
+                "market_cap_b": round((meta.market_cap_usd or 0.0) / 1e9, 1) if meta.asset_type == "stock" else None,
+                "avg_dollar_volume_m": round(meta.avg_dollar_volume_20d / 1e6, 1),
+                "close": round(snap.close, 2),
+                "ma20_gt_ma60": snap.ma20 > snap.ma60,
+                "dist_to_ma20_pct": snap.dist_to_ma20_pct,
+                "rsi14": snap.rsi14,
+                "pattern_win_rate_10d": primary_stats.win_rate if primary_stats else 0.0,
+                "pattern_passed": pm.passed,
+                "triggered_rules": matched_rule_names,
+                "agent_scores": {
+                    "trend_momentum": v_map.get("trend_momentum", 0.0),
+                    "value_fundamental": v_map.get("value_fundamental", 0.0),
+                    "event_catalyst": v_map.get("event_catalyst", 0.0),
+                    "risk_contrarian": v_map.get("risk_contrarian", 0.0),
+                },
+                "composite_score": decision.composite_score,
+                "consensus_label": decision.consensus_label,
+                "custom_signals": custom_signals,
+                "in_user_pool": sym in cfg.universe.stocks or sym in cfg.universe.etfs,
+            }
+        )
+
+    candidates.sort(key=lambda x: (x["composite_score"], x["pattern_win_rate_10d"]), reverse=True)
+    candidates = candidates[: payload.max_candidates]
+
+    result = {
+        "screened_at": datetime.now(timezone.utc).isoformat(),
+        "scanned_total": scanned_count,
+        "liquidity_passed": liquidity_passed_count,
+        "matched_count": len(candidates),
+        "criteria": payload.model_dump(),
+        "candidates": candidates,
+    }
+    db.save_kv("latest_candidates", result)
+    return result
