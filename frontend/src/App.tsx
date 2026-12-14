@@ -1,5 +1,16 @@
 import React, { useEffect, useState } from 'react';
-import { LayoutDashboard, Sliders, LineChart, Users, Crosshair, CandlestickChart } from 'lucide-react';
+import {
+  LayoutDashboard,
+  Sliders,
+  LineChart,
+  Users,
+  Crosshair,
+  CandlestickChart,
+  Pin,
+  PinOff,
+  PanelLeftClose,
+  PanelLeftOpen,
+} from 'lucide-react';
 import { api, CouncilDecision, StrategyConfig } from './services/api';
 import { OverviewPage } from './pages/OverviewPage';
 import { StrategyConfigPage } from './pages/StrategyConfigPage';
@@ -13,6 +24,26 @@ type Tab = 'overview' | 'chart' | 'config' | 'pattern' | 'agents' | 'execution';
 export const App: React.FC = () => {
   const [tab, setTab] = useState<Tab>('overview');
   const [focusedSymbol, setFocusedSymbol] = useState<string | undefined>(undefined);
+  const [sidebarPinned, setSidebarPinned] = useState<boolean>(() => {
+    try {
+      const v = localStorage.getItem('sidebar_pinned');
+      return v === null ? true : v === 'true';
+    } catch {
+      return true;
+    }
+  });
+  const [sidebarOpen, setSidebarOpen] = useState<boolean>(true);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('sidebar_pinned', String(sidebarPinned));
+    } catch {
+      // ignore
+    }
+    // Trigger chart resize after sidebar layout transition
+    const t = window.setTimeout(() => window.dispatchEvent(new Event('resize')), 220);
+    return () => window.clearTimeout(t);
+  }, [sidebarPinned, sidebarOpen]);
   const [config, setConfig] = useState<StrategyConfig | null>(null);
   const [latestRun, setLatestRun] = useState<any>(null);
   const [backtest, setBacktest] = useState<any>(null);
@@ -167,34 +198,80 @@ export const App: React.FC = () => {
     setTab('chart');
   };
 
+  const handleSelectTab = (next: Tab) => {
+    setTab(next);
+    if (!sidebarPinned) setSidebarOpen(false);
+  };
+
+  const sidebarClass = sidebarPinned
+    ? 'sidebar'
+    : sidebarOpen
+      ? 'sidebar floating'
+      : 'sidebar hidden';
+
   return (
     <div className="layout">
-      <aside className="sidebar">
+      {!sidebarPinned && !sidebarOpen && (
+        <button
+          className="sidebar-fab"
+          onClick={() => setSidebarOpen(true)}
+          title="展开左侧导航栏"
+        >
+          <PanelLeftOpen size={15} /> 导航
+        </button>
+      )}
+
+      <aside className={sidebarClass}>
         <div className="brand">
-          US Swing Quant
-          <span>多周期波段 · 相似K线 · 4 Agent</span>
+          <div>
+            US Swing Quant
+            <span>多周期波段 · 相似K线 · 4 Agent</span>
+          </div>
+          <div style={{ display: 'flex', gap: 4 }}>
+            <button
+              className={`icon-btn ${sidebarPinned ? 'active' : ''}`}
+              onClick={() => {
+                const next = !sidebarPinned;
+                setSidebarPinned(next);
+                if (next) setSidebarOpen(true);
+              }}
+              title={sidebarPinned ? '已固定（点击取消固定变为浮层）' : '未固定（点击固定左侧栏）'}
+            >
+              {sidebarPinned ? <Pin size={13} /> : <PinOff size={13} />}
+            </button>
+            <button
+              className="icon-btn"
+              onClick={() => {
+                setSidebarPinned(false);
+                setSidebarOpen(false);
+              }}
+              title="隐藏左侧导航栏"
+            >
+              <PanelLeftClose size={13} />
+            </button>
+          </div>
         </div>
-        <button className={`nav-btn ${tab === 'overview' ? 'active' : ''}`} onClick={() => setTab('overview')}>
+        <button className={`nav-btn ${tab === 'overview' ? 'active' : ''}`} onClick={() => handleSelectTab('overview')}>
           <LayoutDashboard size={16} /> 总览与熔断控制
         </button>
-        <button className={`nav-btn ${tab === 'chart' ? 'active' : ''}`} onClick={() => setTab('chart')}>
+        <button className={`nav-btn ${tab === 'chart' ? 'active' : ''}`} onClick={() => handleSelectTab('chart')}>
           <CandlestickChart size={16} /> 行情 K 线图
         </button>
-        <button className={`nav-btn ${tab === 'config' ? 'active' : ''}`} onClick={() => setTab('config')}>
+        <button className={`nav-btn ${tab === 'config' ? 'active' : ''}`} onClick={() => handleSelectTab('config')}>
           <Sliders size={16} /> 选股条件与动态规则
         </button>
-        <button className={`nav-btn ${tab === 'pattern' ? 'active' : ''}`} onClick={() => setTab('pattern')}>
+        <button className={`nav-btn ${tab === 'pattern' ? 'active' : ''}`} onClick={() => handleSelectTab('pattern')}>
           <LineChart size={16} /> 相似 K 线实验室
         </button>
-        <button className={`nav-btn ${tab === 'agents' ? 'active' : ''}`} onClick={() => setTab('agents')}>
+        <button className={`nav-btn ${tab === 'agents' ? 'active' : ''}`} onClick={() => handleSelectTab('agents')}>
           <Users size={16} /> 4 流派 Agent 打分
         </button>
-        <button className={`nav-btn ${tab === 'execution' ? 'active' : ''}`} onClick={() => setTab('execution')}>
+        <button className={`nav-btn ${tab === 'execution' ? 'active' : ''}`} onClick={() => handleSelectTab('execution')}>
           <Crosshair size={16} /> 择时执行与回踩概率
         </button>
       </aside>
 
-      <main className="main">
+      <main className="main" style={!sidebarPinned ? { paddingTop: 52 } : undefined}>
         {toast && <div className="toast">{toast}</div>}
         {tab === 'overview' && (
           <OverviewPage

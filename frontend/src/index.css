@@ -28,25 +28,72 @@ body {
 .layout {
   display: flex;
   min-height: 100vh;
+  position: relative;
 }
 
 .sidebar {
   width: 240px;
+  min-width: 240px;
   background: var(--bg-card);
   border-right: 1px solid var(--border);
-  padding: 20px 14px;
+  padding: 16px 14px;
   display: flex;
   flex-direction: column;
   gap: 8px;
+  transition: transform 0.2s ease, margin-left 0.2s ease;
+  z-index: 40;
+}
+
+.sidebar.floating {
+  position: fixed;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  box-shadow: 12px 0 32px rgba(0, 0, 0, 0.55);
+}
+
+.sidebar.hidden {
+  position: fixed;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  transform: translateX(-100%);
+  pointer-events: none;
+}
+
+.sidebar-fab {
+  position: fixed;
+  top: 14px;
+  left: 14px;
+  z-index: 45;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: rgba(18, 24, 39, 0.92);
+  color: var(--text);
+  font-size: 12px;
+  cursor: pointer;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.4);
+}
+
+.sidebar-fab:hover {
+  border-color: var(--accent);
 }
 
 .brand {
   font-size: 16px;
   font-weight: 700;
   color: #fff;
-  padding: 8px 10px 16px;
+  padding: 6px 6px 14px;
   border-bottom: 1px solid var(--border);
-  margin-bottom: 8px;
+  margin-bottom: 6px;
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px;
 }
 
 .brand span {
@@ -55,6 +102,23 @@ body {
   font-weight: 400;
   color: var(--text-muted);
   margin-top: 2px;
+}
+
+.icon-btn {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+  border-radius: 6px;
+  padding: 5px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.icon-btn:hover, .icon-btn.active {
+  color: #60a5fa;
+  border-color: var(--accent);
 }
 
 .nav-btn {

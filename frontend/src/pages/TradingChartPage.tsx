@@ -9,7 +9,7 @@ import {
   LogicalRange,
   Time,
 } from 'lightweight-charts';
-import { Search, Plus, Trash2, RefreshCw } from 'lucide-react';
+import { Search, Plus, Trash2, RefreshCw, PanelRightClose, PanelRightOpen } from 'lucide-react';
 import { api, StrategyConfig } from '../services/api';
 
 interface Props {
@@ -143,10 +143,13 @@ const MiniIndexChart: React.FC<{
     });
 
     const onResize = () => {
-      if (el) chart.applyOptions({ width: el.clientWidth });
+      if (el && el.clientWidth > 0) chart.applyOptions({ width: el.clientWidth });
     };
     window.addEventListener('resize', onResize);
+    const ro = new ResizeObserver(() => onResize());
+    ro.observe(el);
     return () => {
+      ro.disconnect();
       window.removeEventListener('resize', onResize);
       chart.remove();
     };
@@ -189,6 +192,10 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
   // Live auto-refresh state (default 30s)
   const [autoRefreshSec, setAutoRefreshSec] = useState<number>(30);
   const [lastUpdated, setLastUpdated] = useState<string>('');
+
+  // Right-side Stock/ETF Watchlist Pool drawer state
+  const [showPoolPanel, setShowPoolPanel] = useState<boolean>(true);
+  const [poolFilter, setPoolFilter] = useState<string>('');
 
   // Autocomplete search state
   const [query, setQuery] = useState('');
@@ -495,12 +502,16 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
 
     const onResize = () => {
       activeCharts.forEach(({ chart, el }) => {
-        if (el) chart.applyOptions({ width: el.clientWidth });
+        if (el && el.clientWidth > 0) chart.applyOptions({ width: el.clientWidth });
       });
     };
     window.addEventListener('resize', onResize);
 
+    const ro = new ResizeObserver(() => onResize());
+    ro.observe(mainEl);
+
     return () => {
+      ro.disconnect();
       window.removeEventListener('resize', onResize);
       activeCharts.forEach(({ chart }) => chart.remove());
     };
@@ -739,6 +750,13 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
             >
               <RefreshCw size={14} /> 立即刷新实时数据
             </button>
+            <button
+              className="btn"
+              onClick={() => setShowPoolPanel((v) => !v)}
+              title={showPoolPanel ? '收起右侧股票池' : '展开右侧股票池'}
+            >
+              {showPoolPanel ? <PanelRightClose size={14} /> : <PanelRightOpen size={14} />} 股票池
+            </button>
           </div>
         </div>
 
@@ -820,26 +838,165 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
           </div>
         </div>
 
-        {/* Main Candlestick Chart */}
-        <div ref={mainChartRef} style={{ width: '100%', height: 410 }} />
+        {/* Split Area: Left = Main Candlestick + Sub-Charts, Right = Stock/ETF Watchlist Pool */}
+        <div style={{ display: 'flex', gap: 14, alignItems: 'flex-start' }}>
+          <div style={{ flex: 1, minWidth: 0 }}>
+            {/* Main Candlestick Chart */}
+            <div ref={mainChartRef} style={{ width: '100%', height: 410 }} />
 
-        {/* Dynamic Customer-Selected Sub-Charts (100% synced with Main Chart) */}
-        {activeSubs.map((subKey) => {
-          const meta = SUB_INDICATOR_OPTIONS.find((x) => x.key === subKey);
-          return (
-            <div key={subKey} style={{ marginTop: 10 }}>
-              <div className="metric-label" style={{ marginBottom: 4 }}>
-                {meta?.subtitle}（已与主图双向同步缩放）
+            {/* Dynamic Customer-Selected Sub-Charts (100% synced with Main Chart) */}
+            {activeSubs.map((subKey) => {
+              const meta = SUB_INDICATOR_OPTIONS.find((x) => x.key === subKey);
+              return (
+                <div key={subKey} style={{ marginTop: 10 }}>
+                  <div className="metric-label" style={{ marginBottom: 4 }}>
+                    {meta?.subtitle}（已与主图双向同步缩放）
+                  </div>
+                  <div
+                    ref={(el) => {
+                      subChartRefs.current[subKey] = el;
+                    }}
+                    style={{ width: '100%', height: subKey === 'MACD' ? 150 : 135 }}
+                  />
+                </div>
+              );
+            })}
+          </div>
+
+          {showPoolPanel && config && (
+            <aside
+              style={{
+                width: 220,
+                minWidth: 220,
+                background: '#0f1523',
+                border: '1px solid var(--border)',
+                borderRadius: 10,
+                padding: 10,
+                maxHeight: 720,
+                overflowY: 'auto',
+                userSelect: 'none',
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                <b style={{ fontSize: 13 }}>自选股票池</b>
+                <span className="metric-label" style={{ fontSize: 11 }}>双击看K线</span>
               </div>
-              <div
-                ref={(el) => {
-                  subChartRefs.current[subKey] = el;
+              <input
+                value={poolFilter}
+                onChange={(e) => setPoolFilter(e.target.value)}
+                placeholder="筛选池内代码..."
+                style={{
+                  width: '100%',
+                  background: 'var(--bg-elevated)',
+                  border: '1px solid var(--border)',
+                  borderRadius: 6,
+                  color: 'var(--text)',
+                  padding: '5px 8px',
+                  fontSize: 12,
+                  marginBottom: 10,
                 }}
-                style={{ width: '100%', height: subKey === 'MACD' ? 150 : 135 }}
               />
-            </div>
-          );
-        })}
+
+              <div className="metric-label" style={{ fontSize: 11, marginBottom: 4 }}>
+                美股个股 ({config.universe.stocks.length})
+              </div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginBottom: 12 }}>
+                {config.universe.stocks
+                  .filter((s) => !poolFilter.trim() || s.includes(poolFilter.trim().toUpperCase()))
+                  .map((s) => {
+                    const active = s === currentSym;
+                    return (
+                      <div
+                        key={s}
+                        onDoubleClick={() => selectSymbol(s)}
+                        title="双击在主图显示 K 线"
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          padding: '6px 8px',
+                          borderRadius: 6,
+                          cursor: 'pointer',
+                          background: active ? 'rgba(59,130,246,0.22)' : 'var(--bg-elevated)',
+                          border: `1px solid ${active ? '#3b82f6' : 'transparent'}`,
+                          fontSize: 12,
+                        }}
+                      >
+                        <span style={{ fontWeight: active ? 700 : 500, color: active ? '#93c5fd' : 'var(--text)' }}>
+                          {s}
+                        </span>
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onSaveConfig({
+                              ...config,
+                              universe: {
+                                ...config.universe,
+                                stocks: config.universe.stocks.filter((x) => x !== s),
+                              },
+                            });
+                          }}
+                          title={`移出 ${s}`}
+                          style={{ background: 'none', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', padding: 0 }}
+                        >
+                          ×
+                        </button>
+                      </div>
+                    );
+                  })}
+              </div>
+
+              <div className="metric-label" style={{ fontSize: 11, marginBottom: 4 }}>
+                高流动性 ETF ({config.universe.etfs.length})
+              </div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                {config.universe.etfs
+                  .filter((s) => !poolFilter.trim() || s.includes(poolFilter.trim().toUpperCase()))
+                  .map((s) => {
+                    const active = s === currentSym;
+                    return (
+                      <div
+                        key={s}
+                        onDoubleClick={() => selectSymbol(s)}
+                        title="双击在主图显示 K 线"
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          padding: '6px 8px',
+                          borderRadius: 6,
+                          cursor: 'pointer',
+                          background: active ? 'rgba(139,92,246,0.22)' : 'var(--bg-elevated)',
+                          border: `1px solid ${active ? '#8b5cf6' : 'transparent'}`,
+                          fontSize: 12,
+                        }}
+                      >
+                        <span style={{ fontWeight: active ? 700 : 500, color: active ? '#c4b5fd' : 'var(--text)' }}>
+                          {s}
+                        </span>
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onSaveConfig({
+                              ...config,
+                              universe: {
+                                ...config.universe,
+                                etfs: config.universe.etfs.filter((x) => x !== s),
+                              },
+                            });
+                          }}
+                          title={`移出 ${s}`}
+                          style={{ background: 'none', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', padding: 0 }}
+                        >
+                          ×
+                        </button>
+                      </div>
+                    );
+                  })}
+              </div>
+            </aside>
+          )}
+        </div>
       </div>
     </div>
   );
