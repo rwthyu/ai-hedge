@@ -1,16 +1,18 @@
 import React, { useEffect, useState } from 'react';
-import { LayoutDashboard, Sliders, LineChart, Users, Crosshair } from 'lucide-react';
+import { LayoutDashboard, Sliders, LineChart, Users, Crosshair, CandlestickChart } from 'lucide-react';
 import { api, CouncilDecision, StrategyConfig } from './services/api';
 import { OverviewPage } from './pages/OverviewPage';
 import { StrategyConfigPage } from './pages/StrategyConfigPage';
 import { PatternLabPage } from './pages/PatternLabPage';
 import { AgentScoresPage } from './pages/AgentScoresPage';
 import { ExecutionPage } from './pages/ExecutionPage';
+import { TradingChartPage } from './pages/TradingChartPage';
 
-type Tab = 'overview' | 'config' | 'pattern' | 'agents' | 'execution';
+type Tab = 'overview' | 'chart' | 'config' | 'pattern' | 'agents' | 'execution';
 
 export const App: React.FC = () => {
   const [tab, setTab] = useState<Tab>('overview');
+  const [focusedSymbol, setFocusedSymbol] = useState<string | undefined>(undefined);
   const [config, setConfig] = useState<StrategyConfig | null>(null);
   const [latestRun, setLatestRun] = useState<any>(null);
   const [backtest, setBacktest] = useState<any>(null);
@@ -155,6 +157,16 @@ export const App: React.FC = () => {
     }
   };
 
+  const handleNavigate = (nextTab: Tab, symbol?: string) => {
+    if (symbol) setFocusedSymbol(symbol.toUpperCase());
+    setTab(nextTab);
+  };
+
+  const handleOpenChart = (symbol: string) => {
+    setFocusedSymbol(symbol.toUpperCase());
+    setTab('chart');
+  };
+
   return (
     <div className="layout">
       <aside className="sidebar">
@@ -164,6 +176,9 @@ export const App: React.FC = () => {
         </div>
         <button className={`nav-btn ${tab === 'overview' ? 'active' : ''}`} onClick={() => setTab('overview')}>
           <LayoutDashboard size={16} /> 总览与熔断控制
+        </button>
+        <button className={`nav-btn ${tab === 'chart' ? 'active' : ''}`} onClick={() => setTab('chart')}>
+          <CandlestickChart size={16} /> 行情 K 线图
         </button>
         <button className={`nav-btn ${tab === 'config' ? 'active' : ''}`} onClick={() => setTab('config')}>
           <Sliders size={16} /> 选股条件与动态规则
@@ -185,12 +200,21 @@ export const App: React.FC = () => {
           <OverviewPage
             risk={watchlist?.risk}
             latestRun={latestRun}
+            watchlist={watchlist}
             backtest={backtest}
             loading={loading}
             onScan={handleScan}
             onBacktest={handleBacktest}
             onToggleHalt={handleToggleHalt}
             onFlattenAll={handleFlattenAll}
+            onNavigate={handleNavigate}
+          />
+        )}
+        {tab === 'chart' && (
+          <TradingChartPage
+            config={config}
+            initialSymbol={focusedSymbol}
+            onSaveConfig={handleSaveConfig}
           />
         )}
         {tab === 'config' && (
@@ -204,13 +228,27 @@ export const App: React.FC = () => {
           />
         )}
         {tab === 'pattern' && (
-          <PatternLabPage config={config} latestRun={latestRun} backtest={backtest} />
+          <PatternLabPage
+            config={config}
+            latestRun={latestRun}
+            backtest={backtest}
+            focusedSymbol={focusedSymbol}
+            onOpenChart={handleOpenChart}
+          />
         )}
-        {tab === 'agents' && <AgentScoresPage council={council} />}
+        {tab === 'agents' && (
+          <AgentScoresPage
+            council={council}
+            focusedSymbol={focusedSymbol}
+            onOpenChart={handleOpenChart}
+          />
+        )}
         {tab === 'execution' && (
           <ExecutionPage
             watchlist={watchlist}
             loading={loading}
+            focusedSymbol={focusedSymbol}
+            onOpenChart={handleOpenChart}
             onApprove={handleApprove}
             onReject={handleReject}
             onClosePos={handleClosePos}

@@ -1,10 +1,13 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException, Request
+from typing import Literal
+
+from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel
 
 from app.core.alpaca_broker import BrokerError
-from app.core.indicators import build_technical_snapshot
+from app.core.data_loader import BUILTIN_METADATA
+from app.core.indicators import build_technical_snapshot, compute_indicators_df
 from app.core.pattern_matcher import find_similar_patterns
 from app.core.rule_engine import (
     discover_strategy_plugins,
@@ -291,3 +294,121 @@ def toggle_circuit_breaker(payload: CircuitBreakerRequest, request: Request):
 def flatten_all(request: Request):
     orders = request.app.state.broker.flatten_all_positions(reason="Web 一键紧急平仓")
     return {"closed_orders": orders}
+
+
+# ---------------------------------------------------------------------------
+# TradingView-Style Market Candles, Major US Indices & Autocomplete Search
+# ---------------------------------------------------------------------------
+
+
+def _df_to_chart_payload(df, is_intraday: bool) -> list[dict]:
+    ind = compute_indicators_df(df)
+    rows: list[dict] = []
+    for ts, r in ind.iterrows():
+        t_val = int(ts.timestamp()) if is_intraday else str(ts)[:10]
+        rows.append(
+            {
+                "time": t_val,
+                "open": round(float(r["open"]), 4),
+                "high": round(float(r["high"]), 4),
+                "low": round(float(r["low"]), 4),
+                "close": round(float(r["close"]), 4),
+                "volume": round(float(r["volume"]), 2),
+                "ma20": round(float(r["ma20"]), 4),
+                "ma60": round(float(r["ma60"]), 4),
+                "ema50": round(float(r["ema50"]), 4),
+                "ema200": round(float(r["ema200"]), 4),
+                "macd": round(float(r["macd"]), 4),
+                "macd_signal": round(float(r["macd_signal"]), 4),
+                "macd_hist": round(float(r["macd_hist"]), 4),
+                "rsi14": round(float(r["rsi14"]), 2),
+                "adx14": round(float(r["adx14"]), 2),
+            }
+        )
+    return rows
+
+
+@router.get("/market/indices")
+def get_major_indices(request: Request):
+    """Daily candlesticks for S&P 500 (^GSPC), NASDAQ (^IXIC), and PHLX Semiconductor (^SOX)."""
+    loader = request.app.state.data_loader
+    specs = [
+        {"symbol": "^GSPC", "label": "标普 500 (S&P 500)"},
+        {"symbol": "^IXIC", "label": "纳斯达克 (NASDAQ)"},
+        {"symbol": "^SOX", "label": "费城半导体 (PHLX SOX)"},
+    ]
+    out = []
+    for sp in specs:
+        df = loader.load_daily_ohlcv(sp["symbol"], years=2).tail(100)
+        candles = _df_to_chart_payload(df, is_intraday=False)
+        last = candles[-1] if candles else None
+        prev = candles[-2] if len(candles) >= 2 else last
+        change_pct = (
+            round((last["close"] / prev["close"] - 1.0) * 100.0, 2)
+            if last and prev and prev["close"] > 0
+            else 0.0
+        )
+        out.append(
+            {
+                "symbol": sp["symbol"],
+                "label": sp["label"],
+                "last_close": last["close"] if last else 0.0,
+                "change_pct": change_pct,
+                "candles": candles,
+            }
+        )
+    return {"indices": out}
+
+
+@router.get("/market/candles/{symbol}")
+def get_market_candles(
+    symbol: str,
+    request: Request,
+    interval: Literal["15m", "30m", "1H", "1D", "1W", "1M"] = Query("1D"),
+):
+    sym = symbol.strip().upper()
+    loader = request.app.state.data_loader
+    cfg = request.app.state.config_manager.load()
+
+    df = loader.load_candles_for_interval(sym, interval=interval)
+    is_intraday = interval in ("15m", "30m", "1H")
+    candles = _df_to_chart_payload(df, is_intraday=is_intraday)
+
+    # Resolve full company name & asset type
+    asset_type: Literal["stock", "etf"] = "etf" if sym in cfg.universe.etfs else "stock"
+    ref = BUILTIN_METADATA.get(sym)
+    if ref:
+        name = str(ref.get("name", sym))
+        asset_type = ref.get("type", asset_type)
+        sector = str(ref.get("sector", ""))
+    else:
+        meta = loader.load_metadata(sym, asset_type, loader.load_daily_ohlcv(sym, years=1))
+        name = meta.name or sym
+        asset_type = meta.asset_type
+        sector = meta.sector
+
+    last = candles[-1] if candles else None
+    prev = candles[-2] if len(candles) >= 2 else last
+    change_pct = (
+        round((last["close"] / prev["close"] - 1.0) * 100.0, 2)
+        if last and prev and prev["close"] > 0
+        else 0.0
+    )
+
+    return {
+        "symbol": sym,
+        "name": name,
+        "asset_type": asset_type,
+        "sector": sector,
+        "interval": interval,
+        "is_intraday": is_intraday,
+        "last_close": last["close"] if last else 0.0,
+        "change_pct": change_pct,
+        "candles": candles,
+    }
+
+
+@router.get("/market/search")
+def search_market_tickers(request: Request, q: str = Query("")):
+    loader = request.app.state.data_loader
+    return {"results": loader.search_tickers(q, limit=12)}

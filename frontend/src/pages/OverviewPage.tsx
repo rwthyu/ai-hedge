@@ -13,26 +13,50 @@ import {
 interface Props {
   risk: any;
   latestRun: any;
+  watchlist: any;
   backtest: any;
   loading: boolean;
   onScan: () => void;
   onBacktest: () => void;
   onToggleHalt: (halted: boolean) => void;
   onFlattenAll: () => void;
+  onNavigate: (tab: 'overview' | 'config' | 'pattern' | 'agents' | 'execution' | 'chart', symbol?: string) => void;
 }
 
 export const OverviewPage: React.FC<Props> = ({
   risk,
   latestRun,
+  watchlist,
   backtest,
   loading,
   onScan,
   onBacktest,
   onToggleHalt,
   onFlattenAll,
+  onNavigate,
 }) => {
   const summary = latestRun?.summary;
   const isHalted = risk?.circuit_breaker_level && risk.circuit_breaker_level !== 'normal';
+
+  const details = summary?.details || {};
+  const indicatorSyms: string[] =
+    details.indicator_symbols ||
+    Object.values(latestRun?.indicators || {})
+      .filter((x: any) => x.passed_filters)
+      .map((x: any) => x.symbol);
+  const patternSyms: string[] =
+    details.pattern_symbols ||
+    Object.values(latestRun?.patterns || {})
+      .filter((x: any) => x.passed)
+      .map((x: any) => x.symbol);
+  const approvedSyms: string[] =
+    details.council_approved_symbols ||
+    (latestRun?.council || []).filter((c: any) => c.approved).map((c: any) => c.symbol);
+  const signalSyms: string[] =
+    details.intraday_signal_symbols ||
+    (watchlist?.signals || [])
+      .filter((s: any) => s.signal_type !== 'watch_only')
+      .map((s: any) => s.symbol);
 
   return (
     <div className="grid" style={{ gap: 20 }}>
@@ -101,32 +125,142 @@ export const OverviewPage: React.FC<Props> = ({
       </div>
 
       <div className="card">
-        <h2>当日信号漏斗 (Universe → 流动性 → 指标 → 相似 K 线 → 4 Agent → 小时级买点)</h2>
+        <h2>当日信号漏斗 (点击数字 &gt; 0 的卡片可快速定位对应股票)</h2>
         {summary ? (
-          <div className="grid grid-4" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))' }}>
-            <div className="card" style={{ background: 'var(--bg-elevated)' }}>
+          <div className="grid grid-4" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))' }}>
+            <div
+              className="card"
+              style={{ background: 'var(--bg-elevated)', cursor: 'pointer' }}
+              onClick={() => onNavigate('config')}
+              title="点击管理股票池与 ETF 池"
+            >
               <div className="metric-label">1. 股票+ETF 池</div>
               <div className="metric-val">{summary.universe_total}</div>
             </div>
-            <div className="card" style={{ background: 'var(--bg-elevated)' }}>
+            <div
+              className="card"
+              style={{ background: 'var(--bg-elevated)', cursor: summary.liquidity_passed > 0 ? 'pointer' : 'default' }}
+              onClick={() => summary.liquidity_passed > 0 && onNavigate('config')}
+            >
               <div className="metric-label">2. ≥$5B & 高流动性</div>
               <div className="metric-val">{summary.liquidity_passed}</div>
             </div>
-            <div className="card" style={{ background: 'var(--bg-elevated)' }}>
+            <div
+              className="card"
+              style={{
+                background: 'var(--bg-elevated)',
+                cursor: summary.indicator_passed > 0 ? 'pointer' : 'default',
+                borderColor: summary.indicator_passed > 0 ? 'rgba(59,130,246,0.55)' : undefined,
+              }}
+              onClick={() => summary.indicator_passed > 0 && onNavigate('pattern', indicatorSyms[0])}
+              title="点击查看通过技术指标过滤的标的"
+            >
               <div className="metric-label">3. 技术指标过滤</div>
               <div className="metric-val">{summary.indicator_passed}</div>
+              {indicatorSyms.length > 0 && (
+                <div className="tag-list" style={{ marginTop: 6 }}>
+                  {indicatorSyms.slice(0, 4).map((s) => (
+                    <span
+                      key={s}
+                      className="badge badge-blue"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onNavigate('chart', s);
+                      }}
+                      title={`点击查看 ${s} K 线图`}
+                    >
+                      {s}
+                    </span>
+                  ))}
+                </div>
+              )}
             </div>
-            <div className="card" style={{ background: 'var(--bg-elevated)' }}>
+            <div
+              className="card"
+              style={{
+                background: 'var(--bg-elevated)',
+                cursor: summary.pattern_passed > 0 ? 'pointer' : 'default',
+                borderColor: summary.pattern_passed > 0 ? 'rgba(59,130,246,0.55)' : undefined,
+              }}
+              onClick={() => summary.pattern_passed > 0 && onNavigate('pattern', patternSyms[0])}
+              title="点击进入相似 K 线实验室"
+            >
               <div className="metric-label">4. 相似 K 线达标</div>
               <div className="metric-val">{summary.pattern_passed}</div>
+              {patternSyms.length > 0 && (
+                <div className="tag-list" style={{ marginTop: 6 }}>
+                  {patternSyms.slice(0, 4).map((s) => (
+                    <span
+                      key={s}
+                      className="badge badge-blue"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onNavigate('pattern', s);
+                      }}
+                    >
+                      {s}
+                    </span>
+                  ))}
+                </div>
+              )}
             </div>
-            <div className="card" style={{ background: 'var(--bg-elevated)' }}>
+            <div
+              className="card"
+              style={{
+                background: 'var(--bg-elevated)',
+                cursor: summary.council_approved > 0 ? 'pointer' : 'default',
+                borderColor: summary.council_approved > 0 ? 'rgba(16,185,129,0.65)' : undefined,
+              }}
+              onClick={() => summary.council_approved > 0 && onNavigate('agents', approvedSyms[0])}
+              title="点击快速定位至 4 流派 Agent 批准标的"
+            >
               <div className="metric-label">5. 4 Agent 批准</div>
               <div className="metric-val pos">{summary.council_approved}</div>
+              {approvedSyms.length > 0 && (
+                <div className="tag-list" style={{ marginTop: 6 }}>
+                  {approvedSyms.map((s) => (
+                    <span
+                      key={s}
+                      className="badge badge-green"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onNavigate('agents', s);
+                      }}
+                    >
+                      {s} →
+                    </span>
+                  ))}
+                </div>
+              )}
             </div>
-            <div className="card" style={{ background: 'var(--bg-elevated)' }}>
+            <div
+              className="card"
+              style={{
+                background: 'var(--bg-elevated)',
+                cursor: summary.intraday_signals > 0 ? 'pointer' : 'default',
+                borderColor: summary.intraday_signals > 0 ? 'rgba(16,185,129,0.75)' : undefined,
+              }}
+              onClick={() => summary.intraday_signals > 0 && onNavigate('execution', signalSyms[0])}
+              title="点击快速定位至小时以下买点审批队列"
+            >
               <div className="metric-label">6. 小时以下买点</div>
               <div className="metric-val pos">{summary.intraday_signals}</div>
+              {signalSyms.length > 0 && (
+                <div className="tag-list" style={{ marginTop: 6 }}>
+                  {signalSyms.map((s) => (
+                    <span
+                      key={s}
+                      className="badge badge-green"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onNavigate('execution', s);
+                      }}
+                    >
+                      {s} 买入 →
+                    </span>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
         ) : (

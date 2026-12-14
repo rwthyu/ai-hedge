@@ -11,6 +11,8 @@ import { CouncilDecision } from '../services/api';
 
 interface Props {
   council: CouncilDecision[];
+  focusedSymbol?: string;
+  onOpenChart?: (symbol: string) => void;
 }
 
 const ROLE_LABELS: Record<string, string> = {
@@ -20,7 +22,7 @@ const ROLE_LABELS: Record<string, string> = {
   risk_contrarian: '首席风控逆向派',
 };
 
-export const AgentScoresPage: React.FC<Props> = ({ council }) => {
+export const AgentScoresPage: React.FC<Props> = ({ council, focusedSymbol, onOpenChart }) => {
   return (
     <div className="grid" style={{ gap: 18 }}>
       <div className="header-bar">
@@ -41,11 +43,21 @@ export const AgentScoresPage: React.FC<Props> = ({ council }) => {
             score: v.score + 5, // shift [-5, 5] -> [0, 10] for clean radar display
             rawScore: v.score,
           }));
+          const isFocused = focusedSymbol && item.symbol.toUpperCase() === focusedSymbol.toUpperCase();
           return (
-            <div className="card" key={item.symbol}>
+            <div
+              className="card"
+              key={item.symbol}
+              style={isFocused ? { borderColor: '#10b981', boxShadow: '0 0 0 1px rgba(16,185,129,0.5)' } : undefined}
+            >
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, marginBottom: 14 }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
                   <h2 style={{ margin: 0, fontSize: 18 }}>{item.symbol}</h2>
+                  {onOpenChart && (
+                    <button className="btn" style={{ padding: '4px 9px', fontSize: 12 }} onClick={() => onOpenChart(item.symbol)}>
+                      看 K 线
+                    </button>
+                  )}
                   <span className={`badge ${item.asset_type === 'etf' ? 'badge-purple' : 'badge-blue'}`}>
                     {item.asset_type.toUpperCase()}
                   </span>

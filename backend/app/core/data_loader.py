@@ -47,6 +47,25 @@ BUILTIN_METADATA: dict[str, dict] = {
     "XLV": {"type": "etf", "name": "Health Care Select Sector SPDR", "sector": "Healthcare ETF", "aum": 4.0e10, "exp": 0.0009, "price": 148.0, "vol": 8.5e6},
     "GLD": {"type": "etf", "name": "SPDR Gold Shares", "sector": "Commodities ETF", "aum": 7.5e10, "exp": 0.0040, "price": 248.0, "vol": 7.8e6},
     "TLT": {"type": "etf", "name": "iShares 20+ Year Treasury Bond ETF", "sector": "Fixed Income ETF", "aum": 5.8e10, "exp": 0.0015, "price": 93.0, "vol": 34e6},
+    "ORCL": {"type": "stock", "name": "Oracle Corporation", "sector": "Technology", "cap": 4.9e11, "pe": 44.0, "fpe": 27.0, "price": 176.0, "vol": 9.5e6},
+    "CRM": {"type": "stock", "name": "Salesforce, Inc.", "sector": "Technology", "cap": 3.2e11, "pe": 55.0, "fpe": 31.0, "price": 335.0, "vol": 6.2e6},
+    "PLTR": {"type": "stock", "name": "Palantir Technologies Inc.", "sector": "Technology", "cap": 1.6e11, "pe": 180.0, "fpe": 120.0, "price": 72.0, "vol": 68e6},
+    "TSM": {"type": "stock", "name": "Taiwan Semiconductor Manufacturing Co.", "sector": "Semiconductors", "cap": 1.0e12, "pe": 30.0, "fpe": 22.0, "price": 198.0, "vol": 14e6},
+    "ASML": {"type": "stock", "name": "ASML Holding N.V.", "sector": "Semiconductors", "cap": 2.9e11, "pe": 36.0, "fpe": 29.0, "price": 720.0, "vol": 1.6e6},
+    "MU": {"type": "stock", "name": "Micron Technology, Inc.", "sector": "Semiconductors", "cap": 1.1e11, "pe": 25.0, "fpe": 12.0, "price": 102.0, "vol": 22e6},
+    "QCOM": {"type": "stock", "name": "QUALCOMM Incorporated", "sector": "Semiconductors", "cap": 1.8e11, "pe": 19.0, "fpe": 14.5, "price": 162.0, "vol": 8.5e6},
+    "ARM": {"type": "stock", "name": "Arm Holdings plc", "sector": "Semiconductors", "cap": 1.5e11, "pe": 120.0, "fpe": 70.0, "price": 142.0, "vol": 7.0e6},
+    "V": {"type": "stock", "name": "Visa Inc.", "sector": "Financials", "cap": 6.1e11, "pe": 31.0, "fpe": 26.5, "price": 312.0, "vol": 6.8e6},
+    "MA": {"type": "stock", "name": "Mastercard Incorporated", "sector": "Financials", "cap": 4.8e11, "pe": 38.0, "fpe": 32.0, "price": 525.0, "vol": 2.9e6},
+    "WMT": {"type": "stock", "name": "Walmart Inc.", "sector": "Consumer Defensive", "cap": 7.5e11, "pe": 38.0, "fpe": 34.0, "price": 93.0, "vol": 16e6},
+    "PANW": {"type": "stock", "name": "Palo Alto Networks, Inc.", "sector": "Cybersecurity", "cap": 1.3e11, "pe": 52.0, "fpe": 44.0, "price": 392.0, "vol": 2.5e6},
+    "CRWD": {"type": "stock", "name": "CrowdStrike Holdings, Inc.", "sector": "Cybersecurity", "cap": 8.8e10, "pe": 95.0, "fpe": 76.0, "price": 360.0, "vol": 3.8e6},
+    "SOXX": {"type": "etf", "name": "iShares Semiconductor ETF", "sector": "Semiconductors ETF", "aum": 1.5e10, "exp": 0.0035, "price": 225.0, "vol": 4.5e6},
+    "VOO": {"type": "etf", "name": "Vanguard S&P 500 ETF", "sector": "Broad Market ETF", "aum": 5.5e11, "exp": 0.0003, "price": 546.0, "vol": 5.2e6},
+    "QQQM": {"type": "etf", "name": "Invesco NASDAQ 100 ETF", "sector": "Nasdaq-100 ETF", "aum": 3.8e10, "exp": 0.0015, "price": 212.0, "vol": 2.8e6},
+    "^GSPC": {"type": "etf", "name": "S&P 500 Index (标普500)", "sector": "US Index", "price": 6050.0, "vol": 3.5e9},
+    "^IXIC": {"type": "etf", "name": "NASDAQ Composite (纳斯达克综合指数)", "sector": "US Index", "price": 19600.0, "vol": 5.2e9},
+    "^SOX": {"type": "etf", "name": "PHLX Semiconductor Index (费城半导体指数)", "sector": "Semiconductor Index", "price": 5120.0, "vol": 4.0e8},
 }
 
 
@@ -247,6 +266,91 @@ class MarketDataLoader:
         if daily_df is None:
             daily_df = self.load_daily_ohlcv(symbol)
         return generate_synthetic_intraday_ohlcv(symbol, daily_df=daily_df, timeframe=timeframe)
+
+    def load_candles_for_interval(
+        self,
+        symbol: str,
+        interval: Literal["15m", "30m", "1H", "1D", "1W", "1M"] = "1D",
+    ) -> pd.DataFrame:
+        """Load OHLCV bars for any chart timeframe (15m, 30m, 1H, 1D, 1W, 1M)."""
+        if interval in ("15m", "30m", "1H"):
+            return self.load_intraday_ohlcv(symbol, timeframe=interval)
+
+        daily = self.load_daily_ohlcv(symbol, years=5)
+        if interval == "1D":
+            return daily.tail(320)
+
+        rule = "W-FRI" if interval == "1W" else "ME"
+        resampled = (
+            daily.resample(rule)
+            .agg(
+                {
+                    "open": "first",
+                    "high": "max",
+                    "low": "min",
+                    "close": "last",
+                    "volume": "sum",
+                }
+            )
+            .dropna()
+        )
+        return resampled.tail(260)
+
+    def search_tickers(self, query: str, limit: int = 12) -> list[dict]:
+        """Autocomplete ticker symbol & full company name (instant local dict + optional Yahoo Finance search)."""
+        q = query.strip().upper()
+        results: list[dict] = []
+        seen: set[str] = set()
+
+        for sym, info in BUILTIN_METADATA.items():
+            if sym.startswith("^"):
+                continue
+            name = str(info.get("name", sym))
+            if not q or q in sym.upper() or q in name.upper():
+                results.append(
+                    {
+                        "symbol": sym,
+                        "name": name,
+                        "asset_type": info.get("type", "stock"),
+                        "sector": info.get("sector", ""),
+                    }
+                )
+                seen.add(sym)
+
+        # Sort exact prefix matches first
+        results.sort(key=lambda r: (0 if r["symbol"].startswith(q) else 1, r["symbol"]))
+
+        if q and len(q) >= 2 and self.mode in ("auto", "live") and len(results) < limit:
+            try:
+                import httpx
+
+                resp = httpx.get(
+                    "https://query2.finance.yahoo.com/v1/finance/search",
+                    params={"q": query.strip(), "quotesCount": limit, "newsCount": 0},
+                    headers={"User-Agent": "Mozilla/5.0"},
+                    timeout=2.5,
+                )
+                if resp.status_code == 200:
+                    for item in resp.json().get("quotes", []):
+                        sym = str(item.get("symbol", "")).upper()
+                        qtype = str(item.get("quoteType", "")).upper()
+                        if not sym or sym in seen or qtype not in ("EQUITY", "ETF"):
+                            continue
+                        if "." in sym or "^" in sym:
+                            continue  # keep clean US tickers
+                        seen.add(sym)
+                        results.append(
+                            {
+                                "symbol": sym,
+                                "name": str(item.get("longname") or item.get("shortname") or sym),
+                                "asset_type": "etf" if qtype == "ETF" else "stock",
+                                "sector": str(item.get("sectorDisp") or item.get("exchDisp") or ""),
+                            }
+                        )
+            except Exception:
+                pass
+
+        return results[:limit]
 
     def load_metadata(
         self,

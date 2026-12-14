@@ -5,6 +5,8 @@ import { api, PullbackReport } from '../services/api';
 interface Props {
   watchlist: any;
   loading: boolean;
+  focusedSymbol?: string;
+  onOpenChart?: (symbol: string) => void;
   onApprove: (id: string) => void;
   onReject: (id: string) => void;
   onClosePos: (symbol: string, qty?: number) => void;
@@ -14,12 +16,17 @@ interface Props {
 export const ExecutionPage: React.FC<Props> = ({
   watchlist,
   loading,
+  focusedSymbol,
+  onOpenChart,
   onApprove,
   onReject,
   onClosePos,
   onPyramidAdd,
 }) => {
-  const [probeSymbol, setProbeSymbol] = useState('AAPL');
+  const [probeSymbol, setProbeSymbol] = useState(focusedSymbol || 'AAPL');
+  React.useEffect(() => {
+    if (focusedSymbol) setProbeSymbol(focusedSymbol);
+  }, [focusedSymbol]);
   const [probeResult, setProbeResult] = useState<{ pullback_report: PullbackReport; rule_summary: any } | null>(null);
   const [probing, setProbing] = useState(false);
 
@@ -128,10 +135,21 @@ export const ExecutionPage: React.FC<Props> = ({
               {signals.length === 0 ? (
                 <tr><td colSpan={8} className="metric-label">暂无入场信号</td></tr>
               ) : (
-                signals.map((s: any) => (
-                  <tr key={s.id}>
+                signals.map((s: any) => {
+                  const isFocused = focusedSymbol && s.symbol?.toUpperCase() === focusedSymbol.toUpperCase();
+                  return (
+                  <tr
+                    key={s.id}
+                    style={isFocused ? { background: 'rgba(16,185,129,0.12)' } : undefined}
+                  >
                     <td>
-                      <b>{s.symbol}</b>{' '}
+                      <b
+                        style={{ cursor: onOpenChart ? 'pointer' : 'default', textDecoration: onOpenChart ? 'underline' : 'none' }}
+                        onClick={() => onOpenChart && onOpenChart(s.symbol)}
+                        title="点击打开 K 线图"
+                      >
+                        {s.symbol}
+                      </b>{' '}
                       <span className="badge badge-purple">{s.asset_type}</span>
                     </td>
                     <td>{s.timeframe} · {s.signal_type}</td>
@@ -157,7 +175,8 @@ export const ExecutionPage: React.FC<Props> = ({
                       )}
                     </td>
                   </tr>
-                ))
+                  );
+                })
               )}
             </tbody>
           </table>

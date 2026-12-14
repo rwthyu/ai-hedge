@@ -15,16 +15,22 @@ interface Props {
   config: StrategyConfig | null;
   latestRun: any;
   backtest: any;
+  focusedSymbol?: string;
+  onOpenChart?: (symbol: string) => void;
 }
 
-export const PatternLabPage: React.FC<Props> = ({ config, latestRun, backtest }) => {
+export const PatternLabPage: React.FC<Props> = ({ config, latestRun, backtest, focusedSymbol, onOpenChart }) => {
   const allSymbols = [
     ...(config?.universe.stocks || ['AAPL', 'MSFT', 'NVDA']),
     ...(config?.universe.etfs || ['SPY', 'QQQ']),
   ];
-  const [symbol, setSymbol] = useState(allSymbols[0] || 'AAPL');
+  const [symbol, setSymbol] = useState(focusedSymbol || allSymbols[0] || 'AAPL');
   const [pattern, setPattern] = useState<any>(null);
   const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    if (focusedSymbol) setSymbol(focusedSymbol);
+  }, [focusedSymbol]);
 
   const loadPattern = async (sym: string) => {
     setLoading(true);
@@ -79,6 +85,11 @@ export const PatternLabPage: React.FC<Props> = ({ config, latestRun, backtest })
           <button className="btn btn-primary" disabled={loading} onClick={() => loadPattern(symbol)}>
             刷新形态匹配
           </button>
+          {onOpenChart && (
+            <button className="btn" onClick={() => onOpenChart(symbol)}>
+              看 K 线图
+            </button>
+          )}
         </div>
       </div>
 

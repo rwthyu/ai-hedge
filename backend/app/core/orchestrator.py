@@ -202,6 +202,11 @@ class QuantOrchestrator:
             details={
                 "timeframe": cfg.intraday_timing.timeframe,
                 "execution_mode": cfg.risk_execution.execution_mode,
+                "liquidity_symbols": [s for s, _ in liquid_items],
+                "indicator_symbols": [s for s, _ in indicator_passed],
+                "pattern_symbols": [s for s, _ in pattern_passed],
+                "council_approved_symbols": [d.symbol for d in approved_decisions],
+                "intraday_signal_symbols": [s.symbol for s in signals if s.signal_type != "watch_only"],
             },
         )
 

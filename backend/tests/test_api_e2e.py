@@ -52,3 +52,20 @@ def test_api_config_hot_update_scan_backtest_and_execution(tmp_path):
     cb_resp = client.post("/api/risk/circuit-breaker", json={"halted": True})
     assert cb_resp.status_code == 200
     assert cb_resp.json()["circuit_breaker_level"] == "manual_halt"
+
+    # 6. Major US indices, multi-timeframe candles & ticker autocomplete search
+    idx_resp = client.get("/api/market/indices")
+    assert idx_resp.status_code == 200
+    assert len(idx_resp.json()["indices"]) == 3
+
+    for iv in ("15m", "1H", "1D", "1W", "1M"):
+        c_resp = client.get(f"/api/market/candles/NVDA?interval={iv}")
+        assert c_resp.status_code == 200
+        body = c_resp.json()
+        assert body["name"] == "NVIDIA Corp."
+        assert len(body["candles"]) > 10
+        assert "macd" in body["candles"][-1] and "rsi14" in body["candles"][-1] and "adx14" in body["candles"][-1]
+
+    s_resp = client.get("/api/market/search?q=Nvid")
+    assert s_resp.status_code == 200
+    assert any(item["symbol"] == "NVDA" for item in s_resp.json()["results"])
