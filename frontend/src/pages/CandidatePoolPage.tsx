@@ -38,24 +38,74 @@ def compute(df):
 `;
 
 export const CandidatePoolPage: React.FC<Props> = ({ config, onSaveConfig, onOpenChart }) => {
-  // Combinatorial Screener Criteria
-  const [scope, setScope] = useState<'broad_market' | 'current_universe'>('broad_market');
-  const [minCapB, setMinCapB] = useState<number>(5.0);
-  const [minDollarVolM, setMinDollarVolM] = useState<number>(50.0);
+  // Combinatorial Screener Criteria (Daily Recommended Swing Defaults)
+  const [scope, setScope] = useState<'nasdaq100_sp500_core' | 'broad_market' | 'current_universe'>('nasdaq100_sp500_core');
+  const [minCapYi, setMinCapYi] = useState<number>(50); // 单位：亿美元 (50 亿美元 = $5B)
+  const [minDollarVolM, setMinDollarVolM] = useState<number>(50);
   const [includeEtfs, setIncludeEtfs] = useState<boolean>(true);
-  const [requireAboveEma50, setRequireAboveEma50] = useState<boolean>(false);
-  const [requireMa20GtMa60, setRequireMa20GtMa60] = useState<boolean>(true);
+  const [requireAboveEma50, setRequireAboveEma50] = useState<boolean>(true);
   const [requirePatternPass, setRequirePatternPass] = useState<boolean>(false);
-  const [selectedRuleIds, setSelectedRuleIds] = useState<string[]>([]);
+  const [selectedRuleIds, setSelectedRuleIds] = useState<string[]>(['ma20_ma60_bullish_hold']);
   const [selectedCustomIds, setSelectedCustomIds] = useState<string[]>([]);
 
   // 4-School Agent Independent Thresholds
-  const [minTrend, setMinTrend] = useState<number>(0.0);
+  const [minTrend, setMinTrend] = useState<number>(0.5);
   const [minValue, setMinValue] = useState<number>(0.0);
-  const [minEvent, setMinEvent] = useState<number>(-1.0);
-  const [minRisk, setMinRisk] = useState<number>(-1.0);
-  const [minComposite, setMinComposite] = useState<number>(0.8);
+  const [minEvent, setMinEvent] = useState<number>(-0.5);
+  const [minRisk, setMinRisk] = useState<number>(0.0);
+  const [minComposite, setMinComposite] = useState<number>(1.5);
   const [excludeVetoed, setExcludeVetoed] = useState<boolean>(true);
+
+  const applyPreset = (preset: 'daily' | 'strict' | 'explore') => {
+    if (preset === 'daily') {
+      setScope('nasdaq100_sp500_core');
+      setMinCapYi(50);
+      setMinDollarVolM(50);
+      setIncludeEtfs(true);
+      setRequireAboveEma50(true);
+      setRequirePatternPass(false);
+      setSelectedRuleIds(['ma20_ma60_bullish_hold']);
+      setSelectedCustomIds([]);
+      setMinTrend(0.5);
+      setMinValue(0.0);
+      setMinEvent(-0.5);
+      setMinRisk(0.0);
+      setMinComposite(1.5);
+      setExcludeVetoed(true);
+      setMsg('已应用「每日标准波段（推荐）」预设：150+ 大盘宽池 · ≥50亿美元 · MA20/60多头 · 排除一票否决 · 综合分 ≥ 1.5');
+    } else if (preset === 'strict') {
+      setScope('nasdaq100_sp500_core');
+      setMinCapYi(100);
+      setMinDollarVolM(100);
+      setIncludeEtfs(true);
+      setRequireAboveEma50(true);
+      setRequirePatternPass(true);
+      setSelectedRuleIds(['ma20_ma60_bullish_hold']);
+      setMinTrend(1.0);
+      setMinValue(0.5);
+      setMinEvent(0.0);
+      setMinRisk(0.5);
+      setMinComposite(1.8);
+      setExcludeVetoed(true);
+      setMsg('已应用「严选高胜率」预设：要求历史相似 K 线胜率达标 + 综合分 ≥ 1.8');
+    } else {
+      setScope('nasdaq100_sp500_core');
+      setMinCapYi(50);
+      setMinDollarVolM(50);
+      setIncludeEtfs(true);
+      setRequireAboveEma50(false);
+      setRequirePatternPass(false);
+      setSelectedRuleIds([]);
+      setSelectedCustomIds([]);
+      setMinTrend(0.0);
+      setMinValue(-0.5);
+      setMinEvent(-1.0);
+      setMinRisk(-1.0);
+      setMinComposite(1.0);
+      setExcludeVetoed(true);
+      setMsg('已应用「宽松探索」预设：综合分 ≥ 1.0，适合广泛浏览潜在机会');
+    }
+  };
 
   const [screening, setScreening] = useState<boolean>(false);
   const [screenResult, setScreenResult] = useState<any>(null);
@@ -94,11 +144,11 @@ export const CandidatePoolPage: React.FC<Props> = ({ config, onSaveConfig, onOpe
     try {
       const res = await api.screenCandidates({
         scope,
-        min_market_cap_b: minCapB,
+        min_market_cap_b: minCapYi / 10.0,
         min_avg_dollar_volume_m: minDollarVolM,
         include_etfs: includeEtfs,
         require_above_ema50: requireAboveEma50,
-        require_ma20_gt_ma60: requireMa20GtMa60,
+        require_ma20_gt_ma60: false,
         required_rule_ids: selectedRuleIds,
         require_pattern_pass: requirePatternPass,
         min_trend_score: minTrend,
@@ -306,18 +356,32 @@ export const CandidatePoolPage: React.FC<Props> = ({ config, onSaveConfig, onOpe
 
       {/* Combinatorial Screener Controls */}
       <div className="card">
-        <h2>1. 组合选股条件配置</h2>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, marginBottom: 12 }}>
+          <h2 style={{ margin: 0 }}>1. 组合选股条件配置</h2>
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            <button className="btn btn-success" style={{ padding: '4px 10px', fontSize: 12 }} onClick={() => applyPreset('daily')}>
+              每日标准波段 (推荐)
+            </button>
+            <button className="btn" style={{ padding: '4px 10px', fontSize: 12 }} onClick={() => applyPreset('strict')}>
+              严选高胜率
+            </button>
+            <button className="btn" style={{ padding: '4px 10px', fontSize: 12 }} onClick={() => applyPreset('explore')}>
+              宽松探索
+            </button>
+          </div>
+        </div>
         <div className="form-grid" style={{ marginBottom: 14 }}>
           <div className="field">
             <label>扫描股票池范围</label>
             <select value={scope} onChange={(e) => setScope(e.target.value as any)}>
-              <option value="broad_market">广域美股大盘池 (45+ 只龙头与 ETF)</option>
+              <option value="nasdaq100_sp500_core">纳指100 + 标普500 核心高流动性池 (150+ 只)</option>
+              <option value="broad_market">精选美股龙头池 (60 只极速模式)</option>
               <option value="current_universe">仅当前自选股票池</option>
             </select>
           </div>
           <div className="field">
-            <label>个股最低市值 (亿美元)</label>
-            <input type="number" value={minCapB} onChange={(e) => setMinCapB(Number(e.target.value))} />
+            <label>个股最低市值 (亿美元，50 = $5B)</label>
+            <input type="number" step="10" value={minCapYi} onChange={(e) => setMinCapYi(Number(e.target.value))} />
           </div>
           <div className="field">
             <label>20日日均成交额门槛 (百万美元)</label>
@@ -332,19 +396,16 @@ export const CandidatePoolPage: React.FC<Props> = ({ config, onSaveConfig, onOpe
           </div>
         </div>
 
-        {/* Dynamic Rules & Technical Switches */}
-        <div style={{ display: 'flex', gap: 14, flexWrap: 'wrap', marginBottom: 14, fontSize: 13 }}>
-          <label style={{ cursor: 'pointer' }}>
-            <input type="checkbox" checked={requireMa20GtMa60} onChange={(e) => setRequireMa20GtMa60(e.target.checked)} /> 日线 MA20 &gt; MA60 多头排列
-          </label>
+        {/* Non-overlapping Hard Switches */}
+        <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap', marginBottom: 14, fontSize: 13 }}>
           <label style={{ cursor: 'pointer' }}>
             <input type="checkbox" checked={requireAboveEma50} onChange={(e) => setRequireAboveEma50(e.target.checked)} /> 收盘站稳 EMA50 上方
           </label>
           <label style={{ cursor: 'pointer' }}>
-            <input type="checkbox" checked={requirePatternPass} onChange={(e) => setRequirePatternPass(e.target.checked)} /> 历史相似 K 线胜率达标
+            <input type="checkbox" checked={requirePatternPass} onChange={(e) => setRequirePatternPass(e.target.checked)} /> 历史相似 K 线胜率达标 (硬门禁)
           </label>
           <label style={{ cursor: 'pointer' }}>
-            <input type="checkbox" checked={excludeVetoed} onChange={(e) => setExcludeVetoed(e.target.checked)} /> 排除风控一票否决标的
+            <input type="checkbox" checked={excludeVetoed} onChange={(e) => setExcludeVetoed(e.target.checked)} /> 排除风控一票否决标的 (财报/高波动拦截)
           </label>
         </div>
 

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from typing import Literal
 
@@ -521,12 +522,145 @@ def search_market_tickers(request: Request, q: str = Query("")):
     return {"results": loader.search_tickers(q, limit=12)}
 
 
+_CAT_CHINA = {"BABA", "PDD", "JD", "BIDU", "NIO", "XPEV", "LI", "BILI", "TME", "NTES", "FUTU", "TCOM", "ZTO", "YUMC", "TCEHY", "KWEB", "FXI", "MCHI"}
+_CAT_SEMI = {"NVDA", "AMD", "AVGO", "TSM", "ASML", "MU", "QCOM", "ARM", "AMAT", "LRCX", "KLAC", "INTC", "TXN", "ADI", "MRVL", "ON", "NXPI", "SMH", "SOXX"}
+_CAT_SOFTWARE = {"MSFT", "ORCL", "CRM", "ADBE", "NOW", "INTU", "PLTR", "PANW", "CRWD", "FTNT", "SNOW", "DDOG", "NET", "SNPS", "CDNS", "APP", "SHOP", "SAP", "WDAY", "TEAM", "ZS"}
+_CAT_FINANCE = {"JPM", "V", "MA", "BAC", "WFC", "GS", "MS", "BLK", "SPGI", "AXP", "C", "SCHW", "CB", "PGR", "MMC", "ICE", "CME", "KKR", "BX", "APO", "PYPL", "COIN", "BRK-B"}
+_CAT_HEALTH = {"LLY", "UNH", "JNJ", "ABBV", "MRK", "TMO", "ABT", "DHR", "AMGN", "ISRG", "PFE", "BMY", "GILD", "VRTX", "REGN", "SYK", "BSX", "ELV", "CI", "HCA", "NVO"}
+_CAT_TECH = {"AAPL", "AMZN", "META", "GOOGL", "GOOG", "TSLA", "NFLX", "CSCO", "IBM", "ACN", "ANET", "DELL", "SMCI", "UBER", "ABNB", "BKNG", "SPOT", "MELI"}
+_CAT_TRADITIONAL = {
+    "WMT", "COST", "HD", "PG", "KO", "PEP", "MCD", "DIS", "NKE", "SBUX",
+    "LOW", "TJX", "CMG", "TGT", "PM", "MO", "CL", "MDLZ", "MAR", "HLT",
+    "GE", "CAT", "RTX", "HON", "UNP", "DE", "LMT", "BA", "ETN", "PH",
+    "XOM", "CVX", "COP", "SLB", "EOG", "OXY", "MPC", "PSX", "LIN", "FCX",
+}
+
+
+def classify_stock_category(symbol: str, sector: str = "", name: str = "", asset_type: str = "stock") -> str:
+    """Auto-classify US stocks into: 软件 / 半导体 / 金融 / 医药 / 科技 / 传统行业 / 中概股 (default 美股)."""
+    sym = symbol.strip().upper()
+    if asset_type == "etf":
+        return "ETF"
+    if sym in _CAT_CHINA:
+        return "中概股"
+    if sym in _CAT_SEMI:
+        return "半导体"
+    if sym in _CAT_SOFTWARE:
+        return "软件"
+    if sym in _CAT_FINANCE:
+        return "金融"
+    if sym in _CAT_HEALTH:
+        return "医药"
+    if sym in _CAT_TECH:
+        return "科技"
+    if sym in _CAT_TRADITIONAL:
+        return "传统行业"
+
+    low = f"{sector} {name}".lower()
+    if any(k in low for k in ("china", "chinese", "hong kong", "alibaba", "baidu", "jd.com", "pdd")):
+        return "中概股"
+    if any(k in low for k in ("semiconductor", "chip", "foundry", "wafer")):
+        return "半导体"
+    if any(k in low for k in ("software", "saas", "cybersecurity", "cloud")):
+        return "软件"
+    if any(k in low for k in ("financial", "bank", "insurance", "capital", "credit", "broker")):
+        return "金融"
+    if any(k in low for k in ("health", "pharma", "biotech", "medical", "therapeutics")):
+        return "医药"
+    if any(k in low for k in ("technology", "communication", "internet", "media", "electronic", "ai")):
+        return "科技"
+    if any(k in low for k in ("consumer", "industrial", "energy", "material", "defense", "aerospace", "retail", "utility", "oil", "gas", "food", "beverage")):
+        return "传统行业"
+    return "美股"
+
+
+@router.get("/market/pool-meta")
+def get_pool_metadata(request: Request):
+    """Return full company names & auto-classified Chinese industry categories for all pool symbols."""
+    cfg = request.app.state.config_manager.load()
+    loader = request.app.state.data_loader
+    overrides: dict[str, str] = request.app.state.db.load_kv("pool_category_overrides") or {}
+    items: dict[str, dict] = {}
+
+    all_pairs: list[tuple[str, str]] = [(s, "stock") for s in cfg.universe.stocks] + [
+        (e, "etf") for e in cfg.universe.etfs
+    ]
+
+    for sym, atype in all_pairs:
+        ref = BUILTIN_METADATA.get(sym)
+        if ref:
+            name = str(ref.get("name", sym))
+            sector = str(ref.get("sector", ""))
+            real_type = str(ref.get("type", atype))
+        else:
+            cached = loader._metadata_cache.get(sym)
+            if cached:
+                meta = cached[1]
+            else:
+                try:
+                    df = loader.load_daily_ohlcv(sym, years=1)
+                    meta = loader.load_metadata(sym, atype, df)  # type: ignore[arg-type]
+                except Exception:
+                    meta = None
+            name = (meta.name if meta and meta.name else sym)
+            sector = (meta.sector if meta else "")
+            real_type = (meta.asset_type if meta else atype)
+
+        auto_cat = classify_stock_category(sym, sector=sector, name=name, asset_type=real_type)
+        items[sym] = {
+            "symbol": sym,
+            "name": name,
+            "sector": sector,
+            "asset_type": real_type,
+            "category": overrides.get(sym, auto_cat),
+        }
+
+    return {"items": items}
+
+
+class CategoryOverrideRequest(BaseModel):
+    symbol: str
+    category: str
+
+
+@router.put("/market/pool-category")
+def set_pool_category(payload: CategoryOverrideRequest, request: Request):
+    """Persist user's manual industry category override for a stock in the watchlist."""
+    sym = payload.symbol.strip().upper()
+    cat = payload.category.strip()
+    if not sym or not cat:
+        raise HTTPException(status_code=400, detail="symbol 和 category 不能为空")
+    db = request.app.state.db
+    overrides: dict[str, str] = db.load_kv("pool_category_overrides") or {}
+    overrides[sym] = cat
+    db.save_kv("pool_category_overrides", overrides)
+    return {"symbol": sym, "category": cat}
+
+
+def _resolve_company_name(symbol: str, request: Request) -> str:
+    sym = symbol.strip().upper()
+    ref = BUILTIN_METADATA.get(sym)
+    if ref and ref.get("name"):
+        return str(ref["name"])
+    loader = request.app.state.data_loader
+    cached = loader._metadata_cache.get(sym)
+    if cached and cached[1].name:
+        return cached[1].name
+    try:
+        df = loader.load_daily_ohlcv(sym, years=1)
+        meta = loader.load_metadata(sym, "stock", df)
+        return meta.name or sym
+    except Exception:
+        return sym
+
+
 @router.get("/market/news/{symbol}")
 def get_market_news(symbol: str, request: Request, refresh: bool = Query(False)):
     from app.core.intel_feed import get_symbol_news
 
     loader = request.app.state.data_loader
-    return get_symbol_news(symbol, mode=loader.mode, refresh=refresh)
+    cname = _resolve_company_name(symbol, request)
+    return get_symbol_news(symbol, mode=loader.mode, refresh=refresh, company_name=cname)
 
 
 @router.get("/market/forum/{symbol}")
@@ -539,7 +673,8 @@ def get_market_forum(
     from app.core.intel_feed import get_symbol_forum
 
     loader = request.app.state.data_loader
-    return get_symbol_forum(symbol, mode=loader.mode, refresh=refresh, sort=sort)
+    cname = _resolve_company_name(symbol, request)
+    return get_symbol_forum(symbol, mode=loader.mode, refresh=refresh, sort=sort, company_name=cname)
 
 
 # ---------------------------------------------------------------------------
@@ -625,19 +760,19 @@ def preview_custom_indicator(payload: CustomIndicatorPreviewRequest, request: Re
 
 
 class CandidateScreenRequest(BaseModel):
-    scope: Literal["broad_market", "current_universe"] = "broad_market"
+    scope: Literal["nasdaq100_sp500_core", "broad_market", "current_universe"] = "nasdaq100_sp500_core"
     min_market_cap_b: float = Field(5.0, ge=0.0)
     min_avg_dollar_volume_m: float = Field(50.0, ge=0.0)
     include_etfs: bool = True
-    require_above_ema50: bool = False
+    require_above_ema50: bool = True
     require_ma20_gt_ma60: bool = False
-    required_rule_ids: list[str] = Field(default_factory=list)
+    required_rule_ids: list[str] = Field(default_factory=lambda: ["ma20_ma60_bullish_hold"])
     require_pattern_pass: bool = False
-    min_trend_score: float = Field(-5.0, ge=-5.0, le=5.0)
-    min_value_score: float = Field(-5.0, ge=-5.0, le=5.0)
-    min_event_score: float = Field(-5.0, ge=-5.0, le=5.0)
-    min_risk_score: float = Field(-5.0, ge=-5.0, le=5.0)
-    min_composite_score: float = Field(0.5, ge=-5.0, le=5.0)
+    min_trend_score: float = Field(0.5, ge=-5.0, le=5.0)
+    min_value_score: float = Field(0.0, ge=-5.0, le=5.0)
+    min_event_score: float = Field(-0.5, ge=-5.0, le=5.0)
+    min_risk_score: float = Field(0.0, ge=-5.0, le=5.0)
+    min_composite_score: float = Field(1.5, ge=-5.0, le=5.0)
     exclude_vetoed: bool = True
     required_custom_indicator_ids: list[str] = Field(default_factory=list)
     max_candidates: int = Field(30, ge=1, le=100)
@@ -656,11 +791,12 @@ async def screen_candidate_pool(payload: CandidateScreenRequest, request: Reques
     custom_mgr = request.app.state.custom_indicators
     db = request.app.state.db
 
-    universe = (
-        loader.get_broad_us_universe(cfg, include_etfs=payload.include_etfs)
-        if payload.scope == "broad_market"
-        else loader.get_active_universe(cfg)
-    )
+    if payload.scope == "nasdaq100_sp500_core":
+        universe = loader.get_nasdaq100_sp500_universe(cfg, include_etfs=payload.include_etfs)
+    elif payload.scope == "broad_market":
+        universe = loader.get_broad_us_universe(cfg, include_etfs=payload.include_etfs)
+    else:
+        universe = loader.get_active_universe(cfg)
     benchmark_df = loader.load_daily_ohlcv(cfg.universe.benchmark)
     liq_filters = LiquidityFiltersConfig(
         min_market_cap_usd=payload.min_market_cap_b * 1e9,
@@ -672,14 +808,27 @@ async def screen_candidate_pool(payload: CandidateScreenRequest, request: Reques
     fast_pattern_cfg = cfg.pattern_matching.model_copy(update={"use_dtw_rerank": False})
     all_custom_inds = [c for c in custom_mgr.list_indicators() if c.get("enabled")]
 
+    # Concurrent 8-thread prefetch of daily OHLCV + metadata (leverages Parquet & JSON cache)
+    def _prefetch_one(item):
+        s, atype = item
+        try:
+            d = loader.load_daily_ohlcv(s)
+            m = loader.load_metadata(s, atype, d)
+            return s, atype, d, m
+        except Exception:
+            return s, atype, None, None
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        prefetched = list(pool.map(_prefetch_one, universe))
+
     candidates: list[dict] = []
     scanned_count = 0
     liquidity_passed_count = 0
 
-    for sym, asset_type in universe:
+    for sym, asset_type, df, meta in prefetched:
         scanned_count += 1
-        df = loader.load_daily_ohlcv(sym)
-        meta = loader.load_metadata(sym, asset_type, df)
+        if df is None or meta is None or len(df) < 60:
+            continue
         if not evaluate_liquidity_filter(meta, liq_filters).passed:
             continue
         liquidity_passed_count += 1

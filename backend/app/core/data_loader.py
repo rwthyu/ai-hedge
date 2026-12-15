@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import time
 from datetime import datetime, timedelta, timezone
@@ -84,6 +85,34 @@ BUILTIN_METADATA: dict[str, dict] = {
     "^IXIC": {"type": "etf", "name": "NASDAQ Composite (纳斯达克综合指数)", "sector": "US Index", "price": 19600.0, "vol": 5.2e9},
     "^SOX": {"type": "etf", "name": "PHLX Semiconductor Index (费城半导体指数)", "sector": "Semiconductor Index", "price": 5120.0, "vol": 4.0e8},
 }
+
+# Curated Nasdaq-100 + S&P 500 high-liquidity >= $5B leaders & core sector ETFs (~150 symbols)
+NASDAQ100_SP500_STOCKS: list[str] = [
+    # Mega-cap Tech & AI
+    "AAPL", "MSFT", "NVDA", "AMZN", "META", "GOOGL", "TSLA", "AVGO", "ORCL", "CRM",
+    "NFLX", "AMD", "ADBE", "CSCO", "ACN", "IBM", "INTU", "NOW", "TXN", "QCOM",
+    "AMAT", "LRCX", "KLAC", "MU", "ADI", "MRVL", "SNPS", "CDNS", "PANW", "CRWD",
+    "FTNT", "PLTR", "APP", "SNOW", "DDOG", "NET", "ANET", "DELL", "SMCI", "ARM",
+    "TSM", "ASML", "SHOP", "UBER", "ABNB", "BKNG", "SPOT", "MELI", "PYPL", "COIN",
+    # Healthcare & Pharma
+    "LLY", "UNH", "JNJ", "ABBV", "MRK", "TMO", "ABT", "DHR", "AMGN", "ISRG",
+    "PFE", "BMY", "GILD", "VRTX", "REGN", "SYK", "BSX", "ELV", "CI", "HCA",
+    # Financials
+    "JPM", "V", "MA", "BAC", "WFC", "GS", "MS", "BLK", "SPGI", "AXP",
+    "C", "SCHW", "CB", "PGR", "MMC", "ICE", "CME", "KKR", "BX", "APO",
+    # Consumer & Retail
+    "WMT", "COST", "HD", "PG", "KO", "PEP", "MCD", "DIS", "NKE", "SBUX",
+    "LOW", "TJX", "CMG", "TGT", "PM", "MO", "CL", "MDLZ", "MAR", "HLT",
+    # Industrials, Defense & Energy
+    "GE", "CAT", "RTX", "HON", "UNP", "DE", "LMT", "BA", "ETN", "PH",
+    "XOM", "CVX", "COP", "SLB", "EOG", "OXY", "MPC", "PSX", "LIN", "FCX",
+]
+
+CORE_LIQUID_ETFS: list[str] = [
+    "SPY", "QQQ", "IWM", "DIA", "VOO", "QQQM", "SMH", "SOXX",
+    "XLK", "XLF", "XLE", "XLV", "XLI", "XLY", "XLP", "XLU",
+    "GLD", "SLV", "TLT", "IEF",
+]
 
 
 def _symbol_seed(symbol: str) -> int:
@@ -253,7 +282,7 @@ class MarketDataLoader:
         cfg: StrategyConfigModel,
         include_etfs: bool = True,
     ) -> list[tuple[str, Literal["stock", "etf"]]]:
-        """Broad liquid >= $5B US stock & ETF universe combining user's pool + curated S&P/Nasdaq leaders."""
+        """Fast broad liquid >= $5B US stock & ETF universe (~60 leaders)."""
         items = self.get_active_universe(cfg)
         seen = {s for s, _ in items}
         for sym, info in BUILTIN_METADATA.items():
@@ -264,6 +293,25 @@ class MarketDataLoader:
                 continue
             items.append((sym, atype))
             seen.add(sym)
+        return items
+
+    def get_nasdaq100_sp500_universe(
+        self,
+        cfg: StrategyConfigModel,
+        include_etfs: bool = True,
+    ) -> list[tuple[str, Literal["stock", "etf"]]]:
+        """Expanded Nasdaq-100 + S&P 500 core liquid large-cap universe (~150 symbols)."""
+        items = self.get_active_universe(cfg)
+        seen = {s for s, _ in items}
+        for sym in NASDAQ100_SP500_STOCKS:
+            if sym not in seen:
+                items.append((sym, "stock"))
+                seen.add(sym)
+        if include_etfs:
+            for sym in CORE_LIQUID_ETFS:
+                if sym not in seen:
+                    items.append((sym, "etf"))
+                    seen.add(sym)
         return items
 
     def load_daily_ohlcv(self, symbol: str, years: int = 5, force_refresh: bool = False) -> pd.DataFrame:
@@ -422,6 +470,26 @@ class MarketDataLoader:
                         "latest_dollar_volume": meta_cached.latest_dollar_volume or latest_dollar_vol,
                     }
                 )
+            meta_cache_file = self.cache_dir / f"{symbol}_meta.json"
+            if meta_cache_file.exists():
+                mtime = datetime.fromtimestamp(meta_cache_file.stat().st_mtime, tz=timezone.utc)
+                if datetime.now(timezone.utc) - mtime < timedelta(hours=24):
+                    try:
+                        disk_meta = AssetMetadata.model_validate(
+                            json.loads(meta_cache_file.read_text(encoding="utf-8"))
+                        )
+                        self._metadata_cache[symbol] = (now_ts, disk_meta)
+                        return disk_meta.model_copy(
+                            update={
+                                "avg_daily_volume_20d": avg_vol,
+                                "avg_dollar_volume_20d": avg_dollar_vol,
+                                "last_close": last_close,
+                                "latest_volume": disk_meta.latest_volume or latest_vol,
+                                "latest_dollar_volume": disk_meta.latest_dollar_volume or latest_dollar_vol,
+                            }
+                        )
+                    except Exception:
+                        pass
             live_meta = self._fetch_yfinance_metadata(
                 symbol,
                 asset_type,
@@ -435,6 +503,12 @@ class MarketDataLoader:
             )
             if live_meta is not None:
                 self._metadata_cache[symbol] = (now_ts, live_meta)
+                try:
+                    meta_cache_file.write_text(
+                        json.dumps(live_meta.model_dump(), ensure_ascii=False), encoding="utf-8"
+                    )
+                except Exception:
+                    pass
                 return live_meta
 
         ref = BUILTIN_METADATA.get(symbol, {})
@@ -474,8 +548,25 @@ class MarketDataLoader:
 
     def load_news_events(self, symbol: str, asset_type: Literal["stock", "etf"]) -> list[NewsEvent]:
         if self.mode in ("auto", "live"):
+            news_cache_file = self.cache_dir / f"{symbol}_news.json"
+            if news_cache_file.exists():
+                mtime = datetime.fromtimestamp(news_cache_file.stat().st_mtime, tz=timezone.utc)
+                if datetime.now(timezone.utc) - mtime < timedelta(hours=4):
+                    try:
+                        raw_list = json.loads(news_cache_file.read_text(encoding="utf-8"))
+                        if raw_list:
+                            return [NewsEvent.model_validate(x) for x in raw_list]
+                    except Exception:
+                        pass
             live_news = self._fetch_yfinance_news(symbol)
             if live_news:
+                try:
+                    news_cache_file.write_text(
+                        json.dumps([n.model_dump() for n in live_news], ensure_ascii=False),
+                        encoding="utf-8",
+                    )
+                except Exception:
+                    pass
                 return live_news
 
         now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")

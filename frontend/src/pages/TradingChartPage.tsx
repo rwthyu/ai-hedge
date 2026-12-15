@@ -238,6 +238,63 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
   const [poolFilter, setPoolFilter] = useState<string>('');
   const [activeGroupId, setActiveGroupId] = useState<string>('stocks');
   const [poolPage, setPoolPage] = useState<number>(1);
+  const [poolMetaMap, setPoolMetaMap] = useState<
+    Record<string, { symbol: string; name: string; sector: string; asset_type: string; category: string }>
+  >({});
+  const [ctxMenu, setCtxMenu] = useState<{ symbol: string; x: number; y: number } | null>(null);
+
+  useEffect(() => {
+    if (!ctxMenu) return;
+    const close = () => setCtxMenu(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setCtxMenu(null);
+    };
+    window.addEventListener('click', close);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('click', close);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [ctxMenu]);
+
+  const handleMoveToCategory = async (sym: string, targetCategory: string) => {
+    setCtxMenu(null);
+    setPoolMetaMap((prev) => ({
+      ...prev,
+      [sym]: {
+        symbol: sym,
+        name: prev[sym]?.name || sym,
+        sector: prev[sym]?.sector || '',
+        asset_type: prev[sym]?.asset_type || 'stock',
+        category: targetCategory,
+      },
+    }));
+    try {
+      await api.setPoolCategory(sym, targetCategory);
+    } catch {
+      // ignore transient error
+    }
+  };
+
+  const handleMoveToCustomGroup = (sym: string, targetGroupId: string) => {
+    setCtxMenu(null);
+    setCustomGroups((prev) =>
+      prev.map((g) => {
+        if (g.id === targetGroupId) {
+          return g.symbols.includes(sym) ? g : { ...g, symbols: [...g.symbols, sym] };
+        }
+        return g;
+      }),
+    );
+  };
+
+  useEffect(() => {
+    if (!config) return;
+    api
+      .getPoolMetadata()
+      .then((res) => setPoolMetaMap(res.items || {}))
+      .catch(() => {});
+  }, [config?.universe.stocks.join(','), config?.universe.etfs.join(',')]);
   const [creatingGroup, setCreatingGroup] = useState<boolean>(false);
   const [newGroupName, setNewGroupName] = useState<string>('');
   const [customGroups, setCustomGroups] = useState<{ id: string; name: string; symbols: string[] }[]>(() => {
@@ -263,6 +320,11 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
   useEffect(() => {
     setPoolPage(1);
   }, [activeGroupId, poolFilter]);
+
+  useEffect(() => {
+    const t = window.setTimeout(() => window.dispatchEvent(new Event('resize')), 60);
+    return () => window.clearTimeout(t);
+  }, [showPoolPanel]);
 
   const PAGE_SIZE = 10;
 
@@ -1826,8 +1888,8 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
         )}
 
         {/* Split Area: Left = Main Candlestick + Sub-Charts, Right = Stock/ETF Watchlist Pool */}
-        <div style={{ display: 'flex', gap: 14, alignItems: 'flex-start' }}>
-          <div style={{ flex: 1, minWidth: 0 }}>
+        <div style={{ display: 'flex', gap: 14, alignItems: 'flex-start', width: '100%', minWidth: 0, maxWidth: '100%' }}>
+          <div style={{ flex: 1, minWidth: 0, overflow: 'hidden' }}>
             {/* Main Candlestick Chart + Floating OHLC Crosshair Legend */}
             <div style={{ position: 'relative', width: '100%', height: 410 }}>
               {(() => {
@@ -1946,17 +2008,39 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
           </div>
 
           {showPoolPanel && config && (() => {
+            const AUTO_CATEGORIES = ['软件', '半导体', '金融', '医药', '科技', '传统行业', '中概股'] as const;
             const isSystemStocks = activeGroupId === 'stocks';
             const isSystemEtfs = activeGroupId === 'etfs';
+            const isAutoCategory = activeGroupId.startsWith('cat:');
+            const activeCatName = isAutoCategory ? activeGroupId.slice(4) : '';
             const activeCustom = customGroups.find((g) => g.id === activeGroupId);
+
+            // Group stocks by auto-classified industry
+            const catBuckets: Record<string, string[]> = {};
+            AUTO_CATEGORIES.forEach((c) => {
+              catBuckets[c] = [];
+            });
+            config.universe.stocks.forEach((sym) => {
+              const cat = poolMetaMap[sym]?.category;
+              if (cat && catBuckets[cat]) {
+                catBuckets[cat].push(sym);
+              }
+            });
+
             const rawSymbols = isSystemStocks
               ? config.universe.stocks
               : isSystemEtfs
                 ? config.universe.etfs
-                : activeCustom?.symbols || [];
-            const filtered = rawSymbols.filter(
-              (s) => !poolFilter.trim() || s.includes(poolFilter.trim().toUpperCase()),
-            );
+                : isAutoCategory
+                  ? catBuckets[activeCatName] || []
+                  : activeCustom?.symbols || [];
+
+            const qFilter = poolFilter.trim().toLowerCase();
+            const filtered = rawSymbols.filter((s) => {
+              if (!qFilter) return true;
+              const cname = (poolMetaMap[s]?.name || '').toLowerCase();
+              return s.toLowerCase().includes(qFilter) || cname.includes(qFilter);
+            });
             const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
             const safePage = Math.min(poolPage, totalPages);
             const pagedSymbols = filtered.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
@@ -1966,6 +2050,7 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
                 style={{
                   width: 245,
                   minWidth: 245,
+                  flexShrink: 0,
                   background: '#0f1523',
                   border: '1px solid var(--border)',
                   borderRadius: 10,
@@ -2018,12 +2103,12 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
                   </div>
                 )}
 
-                {/* Watchlist Group Tabs */}
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, marginBottom: 8 }}>
+                {/* Watchlist Group Tabs: Default US Stocks + ETF + Auto Industry Categories + Custom */}
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginBottom: 8 }}>
                   <button
                     onClick={() => setActiveGroupId('stocks')}
                     style={{
-                      padding: '3px 8px',
+                      padding: '3px 7px',
                       borderRadius: 6,
                       fontSize: 11,
                       cursor: 'pointer',
@@ -2037,7 +2122,7 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
                   <button
                     onClick={() => setActiveGroupId('etfs')}
                     style={{
-                      padding: '3px 8px',
+                      padding: '3px 7px',
                       borderRadius: 6,
                       fontSize: 11,
                       cursor: 'pointer',
@@ -2048,6 +2133,28 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
                   >
                     ETF ({config.universe.etfs.length})
                   </button>
+                  {AUTO_CATEGORIES.map((cat) => {
+                    const cnt = catBuckets[cat].length;
+                    if (cnt === 0) return null;
+                    const active = activeGroupId === `cat:${cat}`;
+                    return (
+                      <button
+                        key={cat}
+                        onClick={() => setActiveGroupId(`cat:${cat}`)}
+                        style={{
+                          padding: '3px 7px',
+                          borderRadius: 6,
+                          fontSize: 11,
+                          cursor: 'pointer',
+                          border: `1px solid ${active ? '#f59e0b' : 'var(--border)'}`,
+                          background: active ? 'rgba(245,158,11,0.2)' : 'var(--bg-elevated)',
+                          color: active ? '#fcd34d' : 'var(--text-muted)',
+                        }}
+                      >
+                        {cat} ({cnt})
+                      </button>
+                    );
+                  })}
                   {customGroups.map((g) => {
                     const active = activeGroupId === g.id;
                     return (
@@ -2097,7 +2204,7 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
                 <input
                   value={poolFilter}
                   onChange={(e) => setPoolFilter(e.target.value)}
-                  placeholder="筛选当前分组代码..."
+                  placeholder="筛选代码或公司名..."
                   style={{
                     width: '100%',
                     background: 'var(--bg-elevated)',
@@ -2110,8 +2217,8 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
                   }}
                 />
 
-                {/* Paginated Symbol Rows */}
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 4, minHeight: 340 }}>
+                {/* Paginated Symbol Rows with Full Company Name & Category */}
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 4, minHeight: 360 }}>
                   {pagedSymbols.length === 0 ? (
                     <div className="metric-label" style={{ textAlign: 'center', padding: '24px 6px' }}>
                       当前分组暂无标的
@@ -2119,17 +2226,33 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
                   ) : (
                     pagedSymbols.map((s) => {
                       const active = s === currentSym;
-                      const accentColor = isSystemEtfs ? '#8b5cf6' : activeCustom ? '#10b981' : '#3b82f6';
+                      const meta = poolMetaMap[s];
+                      const fullName = meta?.name && meta.name !== s ? meta.name : '';
+                      const catTag = meta?.category;
+                      const accentColor = isSystemEtfs
+                        ? '#8b5cf6'
+                        : isAutoCategory
+                          ? '#f59e0b'
+                          : activeCustom
+                            ? '#10b981'
+                            : '#3b82f6';
                       return (
                         <div
                           key={s}
                           onDoubleClick={() => selectSymbol(s)}
-                          title="双击在主图显示 K 线"
+                          onContextMenu={(e) => {
+                            e.preventDefault();
+                            const x = Math.min(e.clientX, window.innerWidth - 210);
+                            const y = Math.min(e.clientY, window.innerHeight - 320);
+                            setCtxMenu({ symbol: s, x: Math.max(8, x), y: Math.max(8, y) });
+                          }}
+                          title={`${s}${fullName ? ` - ${fullName}` : ''}${catTag ? ` [${catTag}]` : ''}（双击看K线 · 右键转到其他组）`}
                           style={{
                             display: 'flex',
                             justifyContent: 'space-between',
                             alignItems: 'center',
-                            padding: '6px 9px',
+                            gap: 6,
+                            padding: '5px 8px',
                             borderRadius: 6,
                             cursor: 'pointer',
                             background: active ? 'rgba(59,130,246,0.22)' : 'var(--bg-elevated)',
@@ -2137,13 +2260,45 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
                             fontSize: 12,
                           }}
                         >
-                          <span style={{ fontWeight: active ? 700 : 500, color: active ? '#fff' : 'var(--text)' }}>
-                            {s}
-                          </span>
+                          <div style={{ minWidth: 0, flex: 1 }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                              <span style={{ fontWeight: active ? 700 : 600, color: active ? '#fff' : 'var(--text)' }}>
+                                {s}
+                              </span>
+                              {catTag && catTag !== 'ETF' && catTag !== '美股' && !isAutoCategory && (
+                                <span
+                                  style={{
+                                    fontSize: 9.5,
+                                    padding: '0 4px',
+                                    borderRadius: 4,
+                                    background: 'rgba(245,158,11,0.14)',
+                                    color: '#fcd34d',
+                                    whiteSpace: 'nowrap',
+                                  }}
+                                >
+                                  {catTag}
+                                </span>
+                              )}
+                            </div>
+                            {fullName && (
+                              <div
+                                style={{
+                                  fontSize: 10.5,
+                                  color: 'var(--text-muted)',
+                                  whiteSpace: 'nowrap',
+                                  overflow: 'hidden',
+                                  textOverflow: 'ellipsis',
+                                  marginTop: 1,
+                                }}
+                              >
+                                {fullName}
+                              </div>
+                            )}
+                          </div>
                           <button
                             onClick={(e) => {
                               e.stopPropagation();
-                              if (isSystemStocks) {
+                              if (isSystemStocks || isAutoCategory) {
                                 onSaveConfig({
                                   ...config,
                                   universe: {
@@ -2164,7 +2319,7 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
                               }
                             }}
                             title={`从当前组移出 ${s}`}
-                            style={{ background: 'none', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', padding: 0 }}
+                            style={{ background: 'none', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', padding: '0 2px', flexShrink: 0 }}
                           >
                             ×
                           </button>
@@ -2206,6 +2361,97 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
                     下一页
                   </button>
                 </div>
+
+                {/* Right-Click Context Menu to Move Stock to Another Category or Custom Group */}
+                {ctxMenu && (
+                  <div
+                    onClick={(e) => e.stopPropagation()}
+                    style={{
+                      position: 'fixed',
+                      top: ctxMenu.y,
+                      left: ctxMenu.x,
+                      width: 196,
+                      background: '#161f33',
+                      border: '1px solid var(--accent)',
+                      borderRadius: 8,
+                      padding: 6,
+                      zIndex: 999,
+                      boxShadow: '0 14px 32px rgba(0,0,0,0.6)',
+                      fontSize: 12,
+                    }}
+                  >
+                    <div
+                      style={{
+                        padding: '4px 8px 6px',
+                        borderBottom: '1px solid var(--border)',
+                        marginBottom: 4,
+                        fontWeight: 700,
+                        color: '#93c5fd',
+                      }}
+                    >
+                      转移 {ctxMenu.symbol} 到分组
+                    </div>
+                    <div style={{ fontSize: 10.5, color: 'var(--text-muted)', padding: '2px 8px' }}>
+                      行业分类
+                    </div>
+                    {AUTO_CATEGORIES.map((cat) => {
+                      const isCur = poolMetaMap[ctxMenu.symbol]?.category === cat;
+                      return (
+                        <div
+                          key={cat}
+                          onClick={() => handleMoveToCategory(ctxMenu.symbol, cat)}
+                          style={{
+                            padding: '5px 8px',
+                            borderRadius: 5,
+                            cursor: 'pointer',
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            background: isCur ? 'rgba(245,158,11,0.18)' : 'transparent',
+                            color: isCur ? '#fcd34d' : 'var(--text)',
+                          }}
+                        >
+                          <span>→ {cat}</span>
+                          {isCur && <span>✓</span>}
+                        </div>
+                      );
+                    })}
+                    {customGroups.length > 0 && (
+                      <>
+                        <div
+                          style={{
+                            fontSize: 10.5,
+                            color: 'var(--text-muted)',
+                            padding: '6px 8px 2px',
+                            borderTop: '1px solid var(--border)',
+                            marginTop: 4,
+                          }}
+                        >
+                          加入自定义组
+                        </div>
+                        {customGroups.map((g) => {
+                          const hasIt = g.symbols.includes(ctxMenu.symbol);
+                          return (
+                            <div
+                              key={g.id}
+                              onClick={() => handleMoveToCustomGroup(ctxMenu.symbol, g.id)}
+                              style={{
+                                padding: '5px 8px',
+                                borderRadius: 5,
+                                cursor: 'pointer',
+                                display: 'flex',
+                                justifyContent: 'space-between',
+                                color: hasIt ? '#6ee7b7' : 'var(--text)',
+                              }}
+                            >
+                              <span>+ {g.name}</span>
+                              {hasIt && <span>✓</span>}
+                            </div>
+                          );
+                        })}
+                      </>
+                    )}
+                  </div>
+                )}
               </aside>
             );
           })()}

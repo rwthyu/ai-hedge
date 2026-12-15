@@ -150,6 +150,8 @@ body {
 
 .main {
   flex: 1;
+  min-width: 0;
+  max-width: 100%;
   padding: 24px 28px;
   overflow-x: hidden;
 }
@@ -216,6 +218,11 @@ body {
 .grid {
   display: grid;
   gap: 16px;
+  min-width: 0;
+}
+
+.grid > * {
+  min-width: 0;
 }
 
 .grid-4 {
@@ -231,6 +238,8 @@ body {
   border: 1px solid var(--border);
   border-radius: 12px;
   padding: 16px 18px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .card h2, .card h3 {

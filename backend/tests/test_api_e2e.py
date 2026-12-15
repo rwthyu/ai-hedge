@@ -104,6 +104,12 @@ def test_api_config_hot_update_scan_backtest_and_execution(tmp_path):
         json={
             "scope": "current_universe",
             "min_market_cap_b": 5.0,
+            "require_above_ema50": False,
+            "required_rule_ids": [],
+            "min_trend_score": -5.0,
+            "min_value_score": -5.0,
+            "min_event_score": -5.0,
+            "min_risk_score": -5.0,
             "min_composite_score": -5.0,
             "exclude_vetoed": False,
             "required_custom_indicator_ids": ["my_fast_dif"],
@@ -119,3 +125,48 @@ def test_api_config_hot_update_scan_backtest_and_execution(tmp_path):
     eval_body = eval_resp.json()
     assert eval_body["decision"]["symbol"] == "AAPL"
     assert len(eval_body["decision"]["verdicts"]) == 4
+
+
+def test_intel_feed_strict_relevance_filter_for_ambiguous_ticker_dis():
+    from app.core.intel_feed import _extract_brand_aliases, _is_relevant_to_symbol
+
+    en_names, zh_names = _extract_brand_aliases("DIS", "Walt Disney Company (The)")
+    assert _is_relevant_to_symbol("Disney and WWE team up for box-office warm-up (DIS)", "", "DIS", en_names, zh_names)
+    assert _is_relevant_to_symbol("迪士尼最新财报流媒体扭亏为盈", "", "DIS", en_names, zh_names)
+
+    # All exact false positives from screenshot must be strictly rejected
+    assert not _is_relevant_to_symbol(
+        "回复@A9星人：华为磁电盘（MED）核心工作原理深度解析(MED, Magneto-Electric Dis...",
+        "",
+        "DIS",
+        en_names,
+        zh_names,
+    )
+    assert not _is_relevant_to_symbol(
+        "ISHARES PLC CORE FTSE100 UCITS ETF GBP DIS将于2026年12月17日除权除息",
+        "",
+        "DIS",
+        en_names,
+        zh_names,
+    )
+    assert not _is_relevant_to_symbol(
+        "大摩：SpaceX与特斯拉未来或更统一，维持SpaceX目标价300美元",
+        "",
+        "DIS",
+        en_names,
+        zh_names,
+    )
+    assert not _is_relevant_to_symbol(
+        "Why did #stock #market fall today? #Sensex crashes 1,484 points",
+        "",
+        "DIS",
+        en_names,
+        zh_names,
+    )
+    assert not _is_relevant_to_symbol(
+        "Catalyst watch: Anthropic, G-20 deals, quadruple witching day, and 'Dunesday'",
+        "",
+        "DIS",
+        en_names,
+        zh_names,
+    )

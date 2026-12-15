@@ -218,6 +218,18 @@ export const api = {
     req<{ results: { symbol: string; name: string; asset_type: 'stock' | 'etf'; sector: string }[] }>(
       `/api/market/search?q=${encodeURIComponent(q)}`,
     ),
+  getPoolMetadata: () =>
+    req<{
+      items: Record<
+        string,
+        { symbol: string; name: string; sector: string; asset_type: string; category: string }
+      >;
+    }>('/api/market/pool-meta'),
+  setPoolCategory: (symbol: string, category: string) =>
+    req<{ symbol: string; category: string }>('/api/market/pool-category', {
+      method: 'PUT',
+      body: JSON.stringify({ symbol, category }),
+    }),
   listCustomIndicators: () =>
     req<{ indicators: { id: string; name: string; description: string; code: string; enabled: boolean }[] }>(
       '/api/indicators/custom',
