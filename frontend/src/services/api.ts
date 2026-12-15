@@ -169,6 +169,15 @@ export const api = {
   getLatestBacktest: () => req<{ backtest: any }>('/api/runs/backtest/latest'),
   getSimilarity: (symbol: string) => req<any>(`/api/similarity/${symbol}`),
   getLatestAgents: () => req<{ run_id: string | null; council: CouncilDecision[] }>('/api/agents/latest'),
+  evaluateStockAgents: (symbol: string) =>
+    req<{
+      decision: CouncilDecision;
+      metadata: any;
+      technical: any;
+      liquidity: any;
+      pattern_win_rate_10d: number;
+      pattern_passed: boolean;
+    }>(`/api/agents/evaluate/${encodeURIComponent(symbol)}`, { method: 'POST' }),
   getPlugins: () => req<{ plugins: any[] }>('/api/rules/plugins'),
   evaluatePullback: (symbol: string) =>
     req<any>(`/api/rules/evaluate-pullback/${symbol}`, { method: 'POST' }),

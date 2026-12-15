@@ -112,3 +112,10 @@ def test_api_config_hot_update_scan_backtest_and_execution(tmp_path):
     assert cand_resp.status_code == 200
     assert cand_resp.json()["matched_count"] >= 1
     assert client.get("/api/candidates/latest").json()["result"]["matched_count"] >= 1
+
+    # 9. On-demand manual single-stock 4-Agent evaluation
+    eval_resp = client.post("/api/agents/evaluate/AAPL")
+    assert eval_resp.status_code == 200
+    eval_body = eval_resp.json()
+    assert eval_body["decision"]["symbol"] == "AAPL"
+    assert len(eval_body["decision"]["verdicts"]) == 4

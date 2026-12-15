@@ -104,6 +104,60 @@ def get_latest_agents(request: Request):
     return {"run_id": run["run_id"], "council": run["council"]}
 
 
+@router.post("/agents/evaluate/{symbol}")
+async def evaluate_single_stock_agents(symbol: str, request: Request):
+    """On-demand 4-School Independent Agent Council evaluation for any US stock or ETF."""
+    sym = symbol.strip().upper()
+    if not sym:
+        raise HTTPException(status_code=400, detail="股票代码不能为空")
+
+    cfg = request.app.state.config_manager.load()
+    loader = request.app.state.data_loader
+    council = request.app.state.council
+
+    df = loader.load_daily_ohlcv(sym)
+    benchmark_df = loader.load_daily_ohlcv(cfg.universe.benchmark)
+
+    ref = BUILTIN_METADATA.get(sym, {})
+    inferred_type: Literal["stock", "etf"] = (
+        "etf" if (sym in cfg.universe.etfs or ref.get("type") == "etf") else "stock"
+    )
+    meta = loader.load_metadata(sym, inferred_type, df)
+    liq = evaluate_liquidity_filter(meta, cfg.liquidity_filters)
+    snap = build_technical_snapshot(
+        sym,
+        df,
+        filters=cfg.indicator_filters,
+        benchmark_df=benchmark_df,
+        atr_period=cfg.intraday_timing.atr_period,
+    )
+    try:
+        pm = find_similar_patterns(sym, df, cfg.pattern_matching)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    news = loader.load_news_events(sym, meta.asset_type)
+    state = TickerAnalysisState(
+        symbol=sym,
+        metadata=meta,
+        technical=snap,
+        pattern=pm,
+        news=news,
+        config=cfg.agent_council,
+    )
+    decision = await council.evaluate_ticker(state)
+    primary_stats = pm.horizon_stats.get(pm.primary_horizon)
+
+    return {
+        "decision": decision,
+        "metadata": meta,
+        "technical": snap,
+        "liquidity": liq,
+        "pattern_win_rate_10d": primary_stats.win_rate if primary_stats else 0.0,
+        "pattern_passed": pm.passed,
+    }
+
+
 @router.get("/rules/plugins")
 def get_plugins():
     plugins = discover_strategy_plugins()
