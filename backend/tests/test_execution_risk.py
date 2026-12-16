@@ -188,3 +188,39 @@ def test_etf_sleeve_bull_and_bear_regime_hard_limits(tmp_path):
     assert len(plan_view["pyramid"]["tiers"]) == 4
     assert any(s["source"] == "pyramid" for s in suggestions)
     assert any(s["source"] == "dca" for s in suggestions)
+
+
+def test_us_market_temperature_10y_detrended():
+    import numpy as np
+    import pandas as pd
+    from app.core.etf_sleeve import compute_us_market_temperature
+
+    n = 2520
+    idx = pd.date_range("2017-01-01", periods=n, freq="B")
+    # Secular uptrend with bull/bear oscillations
+    t = np.linspace(0, 10 * np.pi, n)
+    base_spy = 250.0 * np.exp(np.linspace(0.0, 0.9, n)) * (1.0 + 0.12 * np.sin(t))
+    base_qqq = 150.0 * np.exp(np.linspace(0.0, 1.1, n)) * (1.0 + 0.15 * np.sin(t))
+
+    bull_spy = pd.DataFrame({"close": base_spy}, index=idx)
+    bull_qqq = pd.DataFrame({"close": base_qqq}, index=idx)
+    low_vix = pd.DataFrame({"close": np.full(n, 14.0)}, index=idx)
+    tnx = pd.DataFrame({"close": np.linspace(2.0, 4.5, n)}, index=idx)
+    tlt = pd.DataFrame({"close": np.linspace(120.0, 90.0, n)}, index=idx)
+
+    bull_res = compute_us_market_temperature(bull_spy, bull_qqq, low_vix, tnx, tlt, spy_pe=26.0)
+    assert bull_res["window_years"] == 10
+    assert len(bull_res["bars"]) == 6
+    assert any("10年分位" in b["value_text"] for b in bull_res["bars"])
+
+    # Simulate a -25% bear crash + VIX spike at the end of the 10-year series
+    crash_spy = bull_spy.copy()
+    crash_spy.iloc[-25:, 0] = crash_spy.iloc[-26, 0] * np.linspace(0.98, 0.75, 25)
+    crash_qqq = bull_qqq.copy()
+    crash_qqq.iloc[-25:, 0] = crash_qqq.iloc[-26, 0] * np.linspace(0.98, 0.72, 25)
+    high_vix = low_vix.copy()
+    high_vix.iloc[-10:, 0] = 35.0
+
+    bear_res = compute_us_market_temperature(crash_spy, crash_qqq, high_vix, tnx, tlt, spy_pe=20.0)
+    assert bear_res["us_market_temp"] < bull_res["us_market_temp"] - 20.0
+    assert bear_res["us_market_temp"] < 35.0

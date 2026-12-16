@@ -403,6 +403,9 @@ export const EtfPortfolioPage: React.FC<Props> = ({ onOpenChart }) => {
                   <div className="metric-label" style={{ marginTop: 4, fontSize: 12 }}>
                     {mt.action_hint}
                   </div>
+                  <div className="metric-label" style={{ marginTop: 4, fontSize: 11, color: '#64748b' }}>
+                    基于 {mt.window_years || 10} 年跨牛熊周期（MA200 去趋势偏离分位 · 52周回撤 · VIX / 10Y美债 10年分位）
+                  </div>
                 </div>
               </div>
 

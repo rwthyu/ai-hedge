@@ -86,6 +86,34 @@ def _percentile_rank(series: pd.Series, current: float) -> float:
     return round(float((arr <= current).mean() * 100.0), 1)
 
 
+def _detrended_index_temp(df: pd.DataFrame) -> tuple[float, float, float]:
+    """
+    10-year detrended index temperature (0°C - 100°C):
+    - 50% weight: 10Y percentile of Close/MA200 deviation (removes secular upward drift)
+    - 25% weight: 52-week drawdown depth temperature (new highs hot, -10%/-20%/-30% cool)
+    - 25% weight: Wilder RSI(14) momentum
+    """
+    close = df["close"].astype(float).tail(2520)
+    ma200 = close.rolling(200, min_periods=50).mean()
+    ma200_dev = (close / ma200.replace(0.0, float("nan")) - 1.0) * 100.0
+    valid_dev = ma200_dev.dropna()
+    dev_pctile = _percentile_rank(valid_dev, float(valid_dev.iloc[-1])) if len(valid_dev) > 0 else 50.0
+
+    high_252 = float(close.tail(252).max())
+    dd_pct = (float(close.iloc[-1]) / max(high_252, 1e-6) - 1.0) * 100.0
+    dd_temp = max(0.0, min(100.0, 90.0 + dd_pct * 3.0))
+
+    delta = close.diff()
+    gain = delta.clip(lower=0.0).ewm(alpha=1.0 / 14.0, adjust=False).mean()
+    loss = (-delta).clip(lower=0.0).ewm(alpha=1.0 / 14.0, adjust=False).mean()
+    rsi = float((100.0 - 100.0 / (1.0 + gain / loss.replace(0.0, float("nan")))).iloc[-1])
+    if rsi != rsi:
+        rsi = 50.0
+
+    temp = round(max(0.0, min(100.0, 0.50 * dev_pctile + 0.25 * dd_temp + 0.25 * rsi)), 1)
+    return temp, dev_pctile, round(dd_pct, 1)
+
+
 def compute_us_market_temperature(
     spy_df: pd.DataFrame,
     qqq_df: pd.DataFrame | None = None,
@@ -95,48 +123,31 @@ def compute_us_market_temperature(
     spy_pe: float | None = None,
 ) -> dict:
     """
-    Deterministic US Market Temperature Dashboard (0°C - 100°C):
-    - US Broad Market Temp: combines SPY 2Y percentile, MA200 distance, RSI(14), and inverse VIX heat.
+    Deterministic 10-Year Bull/Bear Cycle US Market Temperature Dashboard (0°C - 100°C):
+    - US Broad Market Temp: combines SPY & QQQ 10Y detrended cycle temp and inverse 10Y VIX heat.
     - Stock-Bond Spread (ERP) Temp: S&P 500 earnings yield (1/PE) minus US 10Y Treasury yield (^TNX).
     """
-    # 1. SPY Trend Temperature
-    spy_close_s = spy_df["close"].astype(float).tail(504)
-    spy_c = float(spy_close_s.iloc[-1])
-    spy_ma200 = float(spy_close_s.rolling(200, min_periods=50).mean().iloc[-1])
-    spy_pctile = _percentile_rank(spy_close_s, spy_c)
-    spy_ma_dist = (spy_c / max(spy_ma200, 1.0) - 1.0) * 100.0  # e.g. -5% to +15%
-    spy_ma_temp = max(0.0, min(100.0, 50.0 + spy_ma_dist * 3.2))
-    delta = spy_close_s.diff()
-    gain = delta.clip(lower=0.0).ewm(alpha=1.0 / 14.0, adjust=False).mean()
-    loss = (-delta).clip(lower=0.0).ewm(alpha=1.0 / 14.0, adjust=False).mean()
-    spy_rsi = float((100.0 - 100.0 / (1.0 + gain / loss.replace(0.0, float("nan")))).iloc[-1])
-    if spy_rsi != spy_rsi:
-        spy_rsi = 50.0
-    spy_temp = round(max(0.0, min(100.0, 0.45 * spy_ma_temp + 0.30 * spy_pctile + 0.25 * spy_rsi)), 1)
+    # 1. SPY 10Y Detrended Temperature
+    spy_temp, spy_dev_pctile, _ = _detrended_index_temp(spy_df)
 
-    # 2. QQQ Trend Temperature
+    # 2. QQQ 10Y Detrended Temperature
     if qqq_df is not None and len(qqq_df) >= 60:
-        qqq_s = qqq_df["close"].astype(float).tail(504)
-        qqq_c = float(qqq_s.iloc[-1])
-        qqq_ma200 = float(qqq_s.rolling(200, min_periods=50).mean().iloc[-1])
-        qqq_pctile = _percentile_rank(qqq_s, qqq_c)
-        qqq_ma_temp = max(0.0, min(100.0, 50.0 + (qqq_c / max(qqq_ma200, 1.0) - 1.0) * 280.0))
-        qqq_temp = round(max(0.0, min(100.0, 0.55 * qqq_ma_temp + 0.45 * qqq_pctile)), 1)
+        qqq_temp, qqq_dev_pctile, _ = _detrended_index_temp(qqq_df)
     else:
-        qqq_temp = spy_temp
+        qqq_temp, qqq_dev_pctile = spy_temp, spy_dev_pctile
 
-    # 3. VIX Fear Index
+    # 3. VIX Fear Index (10Y percentile)
     if vix_df is not None and len(vix_df) >= 20:
-        vix_s = vix_df["close"].astype(float).tail(504)
+        vix_s = vix_df["close"].astype(float).tail(2520)
         vix_val = round(float(vix_s.iloc[-1]), 2)
         vix_pctile = _percentile_rank(vix_s, vix_val)
     else:
         vix_val = 18.0
         vix_pctile = 50.0
 
-    # 4. US 10Y Treasury Yield (^TNX)
+    # 4. US 10Y Treasury Yield (^TNX, 10Y percentile)
     if tnx_df is not None and len(tnx_df) >= 20:
-        tnx_s = tnx_df["close"].astype(float).tail(504)
+        tnx_s = tnx_df["close"].astype(float).tail(2520)
         tnx_val = round(float(tnx_s.iloc[-1]), 2)
         if tnx_val > 20.0:  # Yahoo sometimes scales ^TNX x10
             tnx_val = round(tnx_val / 10.0, 2)
@@ -146,9 +157,9 @@ def compute_us_market_temperature(
         tnx_val = 4.35
         tnx_pctile = 65.0
 
-    # 5. TLT Bond Strength
+    # 5. TLT Bond Strength (10Y percentile)
     if tlt_df is not None and len(tlt_df) >= 20:
-        tlt_s = tlt_df["close"].astype(float).tail(504)
+        tlt_s = tlt_df["close"].astype(float).tail(2520)
         tlt_val = round(float(tlt_s.iloc[-1]), 2)
         tlt_pctile = _percentile_rank(tlt_s, tlt_val)
     else:
@@ -186,6 +197,7 @@ def compute_us_market_temperature(
         action_hint = "市场情绪与估值偏热：停止追高权益 ETF，若权益占比超限立即触发再平衡落袋转入短债/现金。"
 
     return {
+        "window_years": 10,
         "us_market_temp": us_market_temp,
         "erp_temp": erp_temp,
         "erp_pct": erp_pct,
@@ -195,12 +207,12 @@ def compute_us_market_temperature(
         "status_tone": status_tone,
         "action_hint": action_hint,
         "bars": [
-            {"label": "标普500温度", "value_text": f"{spy_temp:.1f}°C", "pct": spy_temp},
-            {"label": "纳指100温度", "value_text": f"{qqq_temp:.1f}°C", "pct": qqq_temp},
+            {"label": "标普500温度", "value_text": f"{spy_temp:.1f}°C (偏离10年分位 {spy_dev_pctile:.0f}%)", "pct": spy_temp},
+            {"label": "纳指100温度", "value_text": f"{qqq_temp:.1f}°C (偏离10年分位 {qqq_dev_pctile:.0f}%)", "pct": qqq_temp},
             {"label": "股债利差温度", "value_text": f"{erp_temp:.1f}°C (ERP {erp_pct:+.2f}%)", "pct": erp_temp},
-            {"label": "VIX 恐慌指数", "value_text": f"{vix_val:.2f} (分位 {vix_pctile:.0f}%)", "pct": vix_pctile},
-            {"label": "美10年期国债", "value_text": f"{tnx_val:.2f}% (分位 {tnx_pctile:.0f}%)", "pct": tnx_pctile},
-            {"label": "美债趋势(TLT)", "value_text": f"${tlt_val:.2f} (分位 {tlt_pctile:.0f}%)", "pct": tlt_pctile},
+            {"label": "VIX 恐慌指数", "value_text": f"{vix_val:.2f} (10年分位 {vix_pctile:.0f}%)", "pct": vix_pctile},
+            {"label": "美10年期国债", "value_text": f"{tnx_val:.2f}% (10年分位 {tnx_pctile:.0f}%)", "pct": tnx_pctile},
+            {"label": "美债趋势(TLT)", "value_text": f"${tlt_val:.2f} (10年分位 {tlt_pctile:.0f}%)", "pct": tlt_pctile},
         ],
     }
 

@@ -402,7 +402,7 @@ def get_etf_sleeve_status(request: Request):
     broker = request.app.state.broker
     mgr = EtfSleeveManager(request.app.state.db)
 
-    spy_df = loader.load_daily_ohlcv("SPY", years=2)
+    spy_df = loader.load_daily_ohlcv("SPY", years=10)
     stock_risk = broker.get_risk_status(cfg.risk_execution)
     stock_invested = sum(p.qty * p.current_price for p in broker.list_positions())
 
@@ -435,10 +435,10 @@ def get_etf_sleeve_status(request: Request):
         stock_sleeve_equity=stock_risk.equity,
         stock_sleeve_invested=stock_invested,
     )
-    # Compute live US Market Temperature Dashboard (SPY, QQQ, VIX, TNX, TLT)
+    # Compute live 10Y-cycle US Market Temperature Dashboard (SPY, QQQ, VIX, TNX, TLT)
     def _safe_daily(s: str):
         try:
-            return loader.load_daily_ohlcv(s, years=2)
+            return loader.load_daily_ohlcv(s, years=10)
         except Exception:
             return None
 
