@@ -25,3 +25,4 @@ npm run dev
 cd backend
 .\.venv\Scripts\pytest.exe -v
 ```
+手机和电脑直接访问： https://rwthyu.github.io/ai-hedge/
