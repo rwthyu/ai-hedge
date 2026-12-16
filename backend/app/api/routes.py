@@ -443,6 +443,7 @@ def get_etf_sleeve_status(request: Request):
             return None
 
     spy_meta = loader.load_metadata("SPY", "etf", spy_df)
+    pe_is_live = bool(spy_meta.pe_ratio and 8.0 <= float(spy_meta.pe_ratio) <= 60.0)
     status["market_temperature"] = compute_us_market_temperature(
         spy_df=spy_df,
         qqq_df=_safe_daily("QQQ"),
@@ -450,6 +451,7 @@ def get_etf_sleeve_status(request: Request):
         tnx_df=_safe_daily("^TNX"),
         tlt_df=_safe_daily("TLT"),
         spy_pe=spy_meta.pe_ratio,
+        spy_pe_source="yfinance 实时" if pe_is_live else "默认估算 (24.5)",
     )
     plan_view, daily_review = mgr.build_plan_and_daily_review(status, price_lookup)
     status["plan"] = plan_view

@@ -221,6 +221,17 @@ def test_us_market_temperature_10y_detrended():
     high_vix = low_vix.copy()
     high_vix.iloc[-10:, 0] = 35.0
 
-    bear_res = compute_us_market_temperature(crash_spy, crash_qqq, high_vix, tnx, tlt, spy_pe=20.0)
+    bear_res = compute_us_market_temperature(crash_spy, crash_qqq, high_vix, tnx, tlt, spy_pe=26.0)
     assert bear_res["us_market_temp"] < bull_res["us_market_temp"] - 20.0
     assert bear_res["us_market_temp"] < 35.0
+    assert bear_res["erp_temp"] >= 70.0  # ERP <= 0 must be in expensive zone
+    assert "恐慌但估值偏贵" in bear_res["status_label"]
+    assert bear_res["spy_pe_source"] == "yfinance 实时"
+    assert bear_res["backtest_note"]
+    tnx_bar = [b for b in bear_res["bars"] if b["label"] == "美10年期国债"][0]
+    assert tnx_bar["tone"] == "yield_info"
+
+    # Cheap + Fear scenario (PE=12 -> EY 8.33%, TNX=4.5% -> ERP=+3.83% -> erp_temp < 40)
+    cheap_fear = compute_us_market_temperature(crash_spy, crash_qqq, high_vix, tnx, tlt, spy_pe=12.0)
+    assert cheap_fear["erp_temp"] < 40.0
+    assert "便宜 + 恐慌" in cheap_fear["status_label"]

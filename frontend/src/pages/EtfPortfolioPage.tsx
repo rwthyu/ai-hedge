@@ -370,10 +370,16 @@ export const EtfPortfolioPage: React.FC<Props> = ({ onOpenChart }) => {
       {/* US Market Temperature Dashboard (ETF Dashboard Style) */}
       {status.market_temperature && (() => {
         const mt = status.market_temperature;
-        const barColor = (pct: number) =>
-          pct < 35 ? '#10b981' : pct < 68 ? '#f59e0b' : '#ef4444';
-        const barBg = (pct: number) =>
-          pct < 35 ? 'rgba(16,185,129,0.14)' : pct < 68 ? 'rgba(245,158,11,0.14)' : 'rgba(239,68,68,0.14)';
+        const barColor = (pct: number, tone?: string) =>
+          tone === 'yield_info' ? '#38bdf8' : pct < 35 ? '#10b981' : pct < 68 ? '#f59e0b' : '#ef4444';
+        const barBg = (pct: number, tone?: string) =>
+          tone === 'yield_info'
+            ? 'rgba(56,189,248,0.16)'
+            : pct < 35
+              ? 'rgba(16,185,129,0.14)'
+              : pct < 68
+                ? 'rgba(245,158,11,0.14)'
+                : 'rgba(239,68,68,0.14)';
 
         return (
           <div className="card" style={{ padding: '18px 20px' }}>
@@ -381,12 +387,12 @@ export const EtfPortfolioPage: React.FC<Props> = ({ onOpenChart }) => {
               {/* Left: Dual Temperature Gauges + Market Status */}
               <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
                 <div style={{ display: 'flex', justifyContent: 'center', gap: 24, flexWrap: 'wrap' }}>
-                  <TemperatureGauge value={mt.us_market_temp} label="美股大盘温度" />
-                  <TemperatureGauge value={mt.erp_temp} label="股债利差温度" />
+                  <TemperatureGauge value={mt.us_market_temp} label="趋势情绪温度" />
+                  <TemperatureGauge value={mt.erp_temp} label="股债估值温度 (ERP)" />
                 </div>
                 <div style={{ marginTop: 12, textAlign: 'center' }}>
                   <div style={{ fontSize: 14 }}>
-                    全市场温度状态：
+                    全市场状态：
                     <b
                       style={{
                         color:
@@ -403,9 +409,17 @@ export const EtfPortfolioPage: React.FC<Props> = ({ onOpenChart }) => {
                   <div className="metric-label" style={{ marginTop: 4, fontSize: 12 }}>
                     {mt.action_hint}
                   </div>
-                  <div className="metric-label" style={{ marginTop: 4, fontSize: 11, color: '#64748b' }}>
-                    基于 {mt.window_years || 10} 年跨牛熊周期（MA200 去趋势偏离分位 · 52周回撤 · VIX / 10Y美债 10年分位）
+                  <div className="metric-label" style={{ marginTop: 4, fontSize: 11, color: '#94a3b8' }}>
+                    SPY PE {mt.spy_pe_used}（{mt.spy_pe_source || '估算'}）· 盈利收益率 {mt.earnings_yield_pct}%
                   </div>
+                  <div className="metric-label" style={{ marginTop: 3, fontSize: 11, color: '#64748b' }}>
+                    基于 {mt.window_years || 10} 年跨牛熊周期（含 2016–2021 低利率基数 · MA200 去趋势偏离 · 52周回撤 · SPY/TLT 强弱 · VIX）
+                  </div>
+                  {mt.backtest_note && (
+                    <div className="metric-label" style={{ marginTop: 3, fontSize: 11, color: '#64748b' }}>
+                      {mt.backtest_note}
+                    </div>
+                  )}
                 </div>
               </div>
 
@@ -423,7 +437,7 @@ export const EtfPortfolioPage: React.FC<Props> = ({ onOpenChart }) => {
                           flex: 1,
                           height: 24,
                           borderRadius: 999,
-                          background: barBg(pct),
+                          background: barBg(pct, b.tone),
                           position: 'relative',
                           overflow: 'hidden',
                         }}
@@ -433,7 +447,7 @@ export const EtfPortfolioPage: React.FC<Props> = ({ onOpenChart }) => {
                             width: `${pct}%`,
                             height: '100%',
                             borderRadius: 999,
-                            background: barColor(pct),
+                            background: barColor(pct, b.tone),
                             opacity: 0.78,
                             transition: 'width 0.35s ease',
                           }}

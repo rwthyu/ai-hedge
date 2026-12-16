@@ -121,11 +121,12 @@ def compute_us_market_temperature(
     tnx_df: pd.DataFrame | None = None,
     tlt_df: pd.DataFrame | None = None,
     spy_pe: float | None = None,
+    spy_pe_source: str | None = None,
 ) -> dict:
     """
     Deterministic 10-Year Bull/Bear Cycle US Market Temperature Dashboard (0°C - 100°C):
-    - US Broad Market Temp: combines SPY & QQQ 10Y detrended cycle temp and inverse 10Y VIX heat.
-    - Stock-Bond Spread (ERP) Temp: S&P 500 earnings yield (1/PE) minus US 10Y Treasury yield (^TNX).
+    - Sentiment & Trend Temp: SPY (40%) + QQQ (15%) + inverse 10Y VIX (30%) + SPY/TLT risk-on relative strength (15%).
+    - Valuation Temp (ERP): S&P 500 earnings yield (1/PE) minus US 10Y Treasury yield (^TNX).
     """
     # 1. SPY 10Y Detrended Temperature
     spy_temp, spy_dev_pctile, _ = _detrended_index_temp(spy_df)
@@ -166,35 +167,81 @@ def compute_us_market_temperature(
         tlt_val = 90.0
         tlt_pctile = 50.0
 
-    # 6. Stock-Bond Yield Spread (ERP) Temperature:
-    # Higher ERP = stocks cheaper relative to bonds (cooler temperature -> better buy).
-    # Lower/Negative ERP = bonds more attractive relative to stocks (hotter equity temperature).
-    pe_eff = float(spy_pe) if (spy_pe and 8.0 <= float(spy_pe) <= 60.0) else 24.5
+    # 5b. SPY/TLT Risk-On Relative Strength (reduces SPY-QQQ 0.88 duplication)
+    if tlt_df is not None and len(tlt_df) >= 60:
+        spy_close_all = spy_df["close"].astype(float)
+        tlt_aligned = tlt_df["close"].astype(float).reindex(spy_close_all.index).ffill()
+        ratio = (spy_close_all / tlt_aligned.replace(0.0, float("nan"))).dropna().tail(2520)
+        if len(ratio) >= 60:
+            r_ma = ratio.rolling(200, min_periods=50).mean()
+            r_dev = (ratio / r_ma.replace(0.0, float("nan")) - 1.0) * 100.0
+            r_valid = r_dev.dropna()
+            risk_on_pctile = _percentile_rank(r_valid, float(r_valid.iloc[-1])) if len(r_valid) > 0 else spy_temp
+        else:
+            risk_on_pctile = spy_temp
+    else:
+        risk_on_pctile = spy_temp
+
+    # 6. Stock-Bond Yield Spread (ERP) Valuation Temperature:
+    # Calibrated: +3.0% -> 15°C (very cheap), +1.5% -> 45°C, 0.0% -> 75°C (expensive), -1.0% -> 95°C (extreme)
+    pe_is_live = bool(spy_pe and 8.0 <= float(spy_pe) <= 60.0)
+    pe_eff = float(spy_pe) if pe_is_live else 24.5
+    pe_src = spy_pe_source or ("yfinance 实时" if pe_is_live else "默认估算 (24.5)")
     earnings_yield_pct = round(100.0 / pe_eff, 2)
     erp_pct = round(earnings_yield_pct - tnx_val, 2)
-    # Map ERP from [+3.0% (very cheap -> 10°C) to -1.5% (very expensive -> 92°C)]
-    erp_temp = round(max(5.0, min(95.0, 55.0 - erp_pct * 18.0)), 1)
+    erp_temp = round(max(5.0, min(95.0, 75.0 - erp_pct * 20.0)), 1)
 
-    # Overall US Market Temperature (0~100°C): lower VIX = warmer, higher VIX = cooler
+    # Overall Trend & Sentiment Temperature (0~100°C): lower VIX = warmer, higher VIX = cooler
     vix_heat = max(0.0, min(100.0, 100.0 - vix_pctile))
-    us_market_temp = round(max(5.0, min(95.0, 0.45 * spy_temp + 0.25 * qqq_temp + 0.30 * vix_heat)), 1)
+    us_market_temp = round(
+        max(5.0, min(95.0, 0.40 * spy_temp + 0.15 * qqq_temp + 0.30 * vix_heat + 0.15 * risk_on_pctile)),
+        1,
+    )
 
-    if us_market_temp < 30.0:
-        status_label = "恐慌偏冷 · 防守为主，权益倒金字塔分批建仓"
+    # 7. 2D Matrix: Trend Sentiment × Stock-Bond Valuation (ERP)
+    val_cheap = erp_temp < 40.0
+    val_expensive = erp_temp >= 65.0
+    sent_fear = us_market_temp < 35.0
+    sent_hot = us_market_temp >= 72.0
+
+    if val_cheap and sent_fear:
+        status_label = "便宜 + 恐慌 · 黄金击球区，积极倒金字塔分批"
         status_tone = "cold"
-        action_hint = "大盘温度偏低且恐慌升温：优先配置多头美债(IEF/TLT/SGOV)，权益大盘严格按倒金字塔左侧分批轻仓试探。"
-    elif us_market_temp < 50.0:
-        status_label = "偏冷震荡 · 稳健防守 + 逢跌定投"
+        action_hint = "估值便宜且情绪恐慌：权益性价比显著高于美债，建议积极按倒金字塔左侧分批吸筹宽基 ETF。"
+    elif val_expensive and sent_fear:
+        status_label = "恐慌但估值偏贵 · 仅轻仓试探，防守美债为主"
         status_tone = "cool"
-        action_hint = "市场处于偏冷整理区间：保持 50%~60% 防守债/金底仓，利用每月定投与回踩逐步吸筹宽基 ETF。"
-    elif us_market_temp < 72.0:
+        action_hint = "近期跌出恐慌但股债性价比仍偏贵：保留 50%~60% 防守债/金底仓，仅用小仓位倒金字塔试探，避免重仓抄底。"
+    elif val_expensive and sent_hot:
+        status_label = "偏贵 + 过热 · 严控追高，逢高再平衡减仓"
+        status_tone = "hot"
+        action_hint = "估值偏贵且情绪过热：停止追高权益 ETF，若权益占比超限立即触发再平衡落袋转入短债/现金。"
+    elif val_cheap and sent_hot:
+        status_label = "估值仍便宜但短线过热 · 持有底仓，暂缓追涨"
+        status_tone = "warm"
+        action_hint = "长期估值仍有支撑但短线偏热：继续持有现有宽基底仓，新增资金先等待回踩再介入。"
+    elif sent_fear:
+        status_label = "估值中性 + 情绪恐慌 · 稳健防守，按计划分批定投"
+        status_tone = "cool"
+        action_hint = "市场情绪偏冷而估值中性：保持防守美债(IEF/TLT/SGOV)配置，按月定投与倒金字塔档位稳步建仓。"
+    elif sent_hot:
+        status_label = "短线偏热 · 停止追高，守住再平衡纪律"
+        status_tone = "hot"
+        action_hint = "短线趋势与情绪偏热：停止主动追高权益，触发 ±5% 偏离阈值时按纪律兑现超额权益仓位。"
+    elif val_expensive:
+        status_label = "情绪中性但股债偏贵 · 重配高息美债，权益严守上限"
+        status_tone = "warm"
+        action_hint = "美债票息吸引力相对较高：优先配置防守债/短债(IEF/TLT/SGOV)，权益宽基以每月定投为主、严守周期上限。"
+    else:
         status_label = "温度适中 · 牛市正常定投持有"
         status_tone = "warm"
-        action_hint = "趋势健康不过热：按牛市规则（防守 50% / 权益 ≤ 40% / 现金 ≥ 10%）稳步持有并按月定投。"
-    else:
-        status_label = "明显偏热 · 严控追高，逢高再平衡减仓"
-        status_tone = "hot"
-        action_hint = "市场情绪与估值偏热：停止追高权益 ETF，若权益占比超限立即触发再平衡落袋转入短债/现金。"
+        action_hint = "趋势与估值均处于合理区间：按当前周期规则稳步持有底仓并按月定投。"
+
+    tnx_text = (
+        f"{tnx_val:.2f}% (10年分位 {tnx_pctile:.0f}% · 高息区间)"
+        if tnx_pctile >= 75.0
+        else f"{tnx_val:.2f}% (10年分位 {tnx_pctile:.0f}%)"
+    )
 
     return {
         "window_years": 10,
@@ -203,16 +250,18 @@ def compute_us_market_temperature(
         "erp_pct": erp_pct,
         "earnings_yield_pct": earnings_yield_pct,
         "spy_pe_used": round(pe_eff, 1),
+        "spy_pe_source": pe_src,
         "status_label": status_label,
         "status_tone": status_tone,
         "action_hint": action_hint,
+        "backtest_note": "历史实证提示：情绪<30°C 短期反弹强但胜率最低(64%)，须倒金字塔分批；≥72°C 未来3月收益偏弱，宜停止追高。",
         "bars": [
-            {"label": "标普500温度", "value_text": f"{spy_temp:.1f}°C (偏离10年分位 {spy_dev_pctile:.0f}%)", "pct": spy_temp},
-            {"label": "纳指100温度", "value_text": f"{qqq_temp:.1f}°C (偏离10年分位 {qqq_dev_pctile:.0f}%)", "pct": qqq_temp},
-            {"label": "股债利差温度", "value_text": f"{erp_temp:.1f}°C (ERP {erp_pct:+.2f}%)", "pct": erp_temp},
-            {"label": "VIX 恐慌指数", "value_text": f"{vix_val:.2f} (10年分位 {vix_pctile:.0f}%)", "pct": vix_pctile},
-            {"label": "美10年期国债", "value_text": f"{tnx_val:.2f}% (10年分位 {tnx_pctile:.0f}%)", "pct": tnx_pctile},
-            {"label": "美债趋势(TLT)", "value_text": f"${tlt_val:.2f} (10年分位 {tlt_pctile:.0f}%)", "pct": tlt_pctile},
+            {"label": "标普500温度", "value_text": f"{spy_temp:.1f}°C (偏离10年分位 {spy_dev_pctile:.0f}%)", "pct": spy_temp, "tone": "heat"},
+            {"label": "纳指100温度", "value_text": f"{qqq_temp:.1f}°C (偏离10年分位 {qqq_dev_pctile:.0f}%)", "pct": qqq_temp, "tone": "heat"},
+            {"label": "股债利差温度", "value_text": f"{erp_temp:.1f}°C (ERP {erp_pct:+.2f}%)", "pct": erp_temp, "tone": "heat"},
+            {"label": "VIX 恐慌指数", "value_text": f"{vix_val:.2f} (10年分位 {vix_pctile:.0f}%)", "pct": vix_pctile, "tone": "heat"},
+            {"label": "美10年期国债", "value_text": tnx_text, "pct": tnx_pctile, "tone": "yield_info"},
+            {"label": "美债趋势(TLT)", "value_text": f"${tlt_val:.2f} (10年分位 {tlt_pctile:.0f}%)", "pct": tlt_pctile, "tone": "heat"},
         ],
     }
 
