@@ -11,6 +11,7 @@ from app.core.agent_council import TickerAnalysisState
 from app.core.alpaca_broker import BrokerError
 from app.core.custom_indicators import CustomIndicatorError
 from app.core.data_loader import BUILTIN_METADATA, evaluate_liquidity_filter
+from app.core.etf_sleeve import EtfSleeveError, EtfSleeveManager, compute_us_market_temperature
 from app.core.indicators import build_technical_snapshot, compute_indicators_df
 from app.core.pattern_matcher import find_similar_patterns
 from app.core.rule_engine import (
@@ -353,6 +354,221 @@ def toggle_circuit_breaker(payload: CircuitBreakerRequest, request: Request):
 def flatten_all(request: Request):
     orders = request.app.state.broker.flatten_all_positions(reason="Web 一键紧急平仓")
     return {"closed_orders": orders}
+
+
+# ---------------------------------------------------------------------------
+# Core-Satellite Dual-Sleeve ETF Portfolio (Bull / Neutral / Bear Allocation)
+# ---------------------------------------------------------------------------
+
+
+class EtfAllocationUpdateRequest(BaseModel):
+    total_capital_usd: float | None = None
+    stock_sleeve_cap_usd: float | None = None
+    etf_sleeve_capital_usd: float | None = None
+    active_regime: Literal["bull", "neutral", "bear"] | None = None
+    defensive_target_pct: float | None = None
+    max_equity_pct: float | None = None
+    min_cash_pct: float | None = None
+
+
+class EtfOrderRequest(BaseModel):
+    symbol: str
+    side: Literal["buy", "sell"]
+    amount_usd: float | None = None
+    qty: int | None = None
+    bucket_override: Literal["defensive", "equity_broad"] | None = None
+
+
+class EtfPlanUpdateRequest(BaseModel):
+    pyramid: dict | None = None
+    dca: dict | None = None
+    reset_anchor_to_live: bool = False
+
+
+class EtfExecuteSuggestionRequest(BaseModel):
+    symbol: str
+    side: Literal["buy", "sell"]
+    amount_usd: float
+    bucket: Literal["defensive", "equity_broad"]
+    source: Literal["pyramid", "dca", "rebalance"] = "rebalance"
+    tier: int | None = None
+    inject_cashflow: bool = False
+
+
+@router.get("/etf-sleeve/status")
+def get_etf_sleeve_status(request: Request):
+    cfg = request.app.state.config_manager.load()
+    loader = request.app.state.data_loader
+    broker = request.app.state.broker
+    mgr = EtfSleeveManager(request.app.state.db)
+
+    spy_df = loader.load_daily_ohlcv("SPY", years=2)
+    stock_risk = broker.get_risk_status(cfg.risk_execution)
+    stock_invested = sum(p.qty * p.current_price for p in broker.list_positions())
+
+    # Refresh live prices for held ETFs + core plan symbols
+    state_raw = request.app.state.db.load_kv(EtfSleeveManager.KV_KEY) or {}
+    held_syms = set((state_raw.get("positions") or {}).keys())
+    plan_raw = mgr.load_plan(spy_price=float(spy_df["close"].iloc[-1]))
+    plan_syms = {
+        "SPY",
+        str(plan_raw["pyramid"].get("voo_symbol", "VOO")).upper(),
+        str(plan_raw["pyramid"].get("qqq_symbol", "QQQ")).upper(),
+        str(plan_raw["dca"].get("defensive_symbol", "IEF")).upper(),
+        str(plan_raw["dca"].get("equity_symbol", "VOO")).upper(),
+        str(plan_raw["dca"].get("cash_etf_symbol", "SGOV")).upper(),
+    }
+    price_lookup: dict[str, float] = {"SPY": float(spy_df["close"].iloc[-1])}
+    for sym in held_syms | plan_syms:
+        if sym in price_lookup:
+            continue
+        try:
+            df = loader.load_daily_ohlcv(sym, years=1)
+            price_lookup[sym] = float(df["close"].iloc[-1])
+        except Exception:
+            pass
+
+    status = mgr.get_status(
+        alloc_cfg=cfg.portfolio_allocation,
+        price_lookup=price_lookup,
+        spy_df=spy_df,
+        stock_sleeve_equity=stock_risk.equity,
+        stock_sleeve_invested=stock_invested,
+    )
+    # Compute live US Market Temperature Dashboard (SPY, QQQ, VIX, TNX, TLT)
+    def _safe_daily(s: str):
+        try:
+            return loader.load_daily_ohlcv(s, years=2)
+        except Exception:
+            return None
+
+    spy_meta = loader.load_metadata("SPY", "etf", spy_df)
+    status["market_temperature"] = compute_us_market_temperature(
+        spy_df=spy_df,
+        qqq_df=_safe_daily("QQQ"),
+        vix_df=_safe_daily("^VIX"),
+        tnx_df=_safe_daily("^TNX"),
+        tlt_df=_safe_daily("TLT"),
+        spy_pe=spy_meta.pe_ratio,
+    )
+    plan_view, daily_review = mgr.build_plan_and_daily_review(status, price_lookup)
+    status["plan"] = plan_view
+    status["daily_review"] = daily_review
+    return status
+
+
+@router.put("/etf-sleeve/plan")
+def update_etf_sleeve_plan(payload: EtfPlanUpdateRequest, request: Request):
+    loader = request.app.state.data_loader
+    mgr = EtfSleeveManager(request.app.state.db)
+    spy_df = loader.load_daily_ohlcv("SPY", years=1)
+    spy_live = float(spy_df["close"].iloc[-1])
+    cur = mgr.load_plan(spy_price=spy_live)
+
+    if payload.pyramid is not None:
+        cur["pyramid"] = {**cur["pyramid"], **payload.pyramid}
+    if payload.dca is not None:
+        cur["dca"] = {**cur["dca"], **payload.dca}
+    if payload.reset_anchor_to_live:
+        cur["pyramid"]["anchor_price"] = round(spy_live, 2)
+        for t in cur["pyramid"].get("tiers", []):
+            t["executed"] = False
+
+    mgr.save_plan(cur)
+    return get_etf_sleeve_status(request)
+
+
+@router.post("/etf-sleeve/execute-suggestion")
+def execute_etf_suggestion(payload: EtfExecuteSuggestionRequest, request: Request):
+    cfg = request.app.state.config_manager.load()
+    loader = request.app.state.data_loader
+    mgr = EtfSleeveManager(request.app.state.db)
+
+    sym = payload.symbol.strip().upper()
+    df = loader.load_daily_ohlcv(sym, years=1)
+    last_price = float(df["close"].iloc[-1])
+
+    # If this is a monthly DCA cashflow suggestion, inject the new monthly cashflow first
+    if payload.source == "dca" and payload.inject_cashflow and payload.side == "buy":
+        mgr.deposit_cash(payload.amount_usd, cfg.portfolio_allocation, note=f"月度定投现金流注入 ({sym})")
+
+    try:
+        order = mgr.submit_order(
+            symbol=sym,
+            side=payload.side,
+            amount_usd=payload.amount_usd,
+            qty=None,
+            price=last_price,
+            alloc_cfg=cfg.portfolio_allocation,
+            bucket_override=payload.bucket,
+        )
+    except EtfSleeveError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    if payload.source == "pyramid" and payload.tier is not None:
+        mgr.mark_pyramid_tier_executed(payload.tier)
+    elif payload.source == "dca":
+        plan = mgr.load_plan()
+        plan["dca"]["last_dca_month"] = datetime.now(timezone.utc).strftime("%Y-%m")
+        mgr.save_plan(plan)
+
+    return {"order": order, "status": get_etf_sleeve_status(request)}
+
+
+@router.put("/etf-sleeve/config")
+def update_etf_sleeve_config(payload: EtfAllocationUpdateRequest, request: Request):
+    cfg = request.app.state.config_manager.load()
+    alloc = cfg.portfolio_allocation
+    if payload.total_capital_usd is not None:
+        alloc.total_capital_usd = payload.total_capital_usd
+    if payload.stock_sleeve_cap_usd is not None:
+        alloc.stock_sleeve_cap_usd = payload.stock_sleeve_cap_usd
+    if payload.etf_sleeve_capital_usd is not None:
+        alloc.etf_sleeve_capital_usd = payload.etf_sleeve_capital_usd
+    if alloc.stock_sleeve_cap_usd + alloc.etf_sleeve_capital_usd > alloc.total_capital_usd + 1.0:
+        raise HTTPException(
+            status_code=400,
+            detail=f"股票仓 (${alloc.stock_sleeve_cap_usd:,.0f}) + ETF 仓 (${alloc.etf_sleeve_capital_usd:,.0f}) 不能超过总资金 (${alloc.total_capital_usd:,.0f})",
+        )
+    if payload.active_regime is not None:
+        alloc.active_regime = payload.active_regime
+
+    cur_reg = alloc.regimes[alloc.active_regime]
+    if payload.defensive_target_pct is not None:
+        cur_reg.defensive_target_pct = payload.defensive_target_pct
+    if payload.max_equity_pct is not None:
+        cur_reg.max_equity_pct = payload.max_equity_pct
+    if payload.min_cash_pct is not None:
+        cur_reg.min_cash_pct = payload.min_cash_pct
+
+    request.app.state.config_manager.save(cfg)
+    return get_etf_sleeve_status(request)
+
+
+@router.post("/etf-sleeve/order")
+def submit_etf_sleeve_order(payload: EtfOrderRequest, request: Request):
+    cfg = request.app.state.config_manager.load()
+    loader = request.app.state.data_loader
+    mgr = EtfSleeveManager(request.app.state.db)
+
+    sym = payload.symbol.strip().upper()
+    df = loader.load_daily_ohlcv(sym, years=1)
+    last_price = float(df["close"].iloc[-1])
+
+    try:
+        order = mgr.submit_order(
+            symbol=sym,
+            side=payload.side,
+            amount_usd=payload.amount_usd,
+            qty=payload.qty,
+            price=last_price,
+            alloc_cfg=cfg.portfolio_allocation,
+            bucket_override=payload.bucket_override,
+        )
+    except EtfSleeveError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    return {"order": order, "status": get_etf_sleeve_status(request)}
 
 
 # ---------------------------------------------------------------------------

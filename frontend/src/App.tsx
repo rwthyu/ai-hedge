@@ -11,6 +11,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Filter,
+  PieChart as PieChartIcon,
 } from 'lucide-react';
 import { api, CouncilDecision, StrategyConfig } from './services/api';
 import { OverviewPage } from './pages/OverviewPage';
@@ -20,8 +21,9 @@ import { AgentScoresPage } from './pages/AgentScoresPage';
 import { ExecutionPage } from './pages/ExecutionPage';
 import { TradingChartPage } from './pages/TradingChartPage';
 import { CandidatePoolPage } from './pages/CandidatePoolPage';
+import { EtfPortfolioPage } from './pages/EtfPortfolioPage';
 
-type Tab = 'overview' | 'chart' | 'candidates' | 'config' | 'pattern' | 'agents' | 'execution';
+type Tab = 'overview' | 'etf' | 'chart' | 'candidates' | 'config' | 'pattern' | 'agents' | 'execution';
 
 export const App: React.FC = () => {
   const [tab, setTab] = useState<Tab>('overview');
@@ -256,6 +258,9 @@ export const App: React.FC = () => {
         <button className={`nav-btn ${tab === 'overview' ? 'active' : ''}`} onClick={() => handleSelectTab('overview')}>
           <LayoutDashboard size={16} /> 总览与熔断控制
         </button>
+        <button className={`nav-btn ${tab === 'etf' ? 'active' : ''}`} onClick={() => handleSelectTab('etf')}>
+          <PieChartIcon size={16} /> ETF 配置仓
+        </button>
         <button className={`nav-btn ${tab === 'chart' ? 'active' : ''}`} onClick={() => handleSelectTab('chart')}>
           <CandlestickChart size={16} /> 行情 K 线图
         </button>
@@ -292,6 +297,7 @@ export const App: React.FC = () => {
             onNavigate={handleNavigate}
           />
         )}
+        {tab === 'etf' && <EtfPortfolioPage onOpenChart={handleOpenChart} />}
         {tab === 'chart' && (
           <TradingChartPage
             config={config}

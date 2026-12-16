@@ -110,6 +110,8 @@ class TradingBroker:
                     level = self._compute_breaker_level(
                         bool(acct.get("manual_halt", False)), daily_pnl_pct, dd_pct, risk_cfg
                     )
+                    mkt_val_live = max(0.0, equity - cash)
+                    exp_pct_live = (mkt_val_live / equity) if equity > 0 else 0.0
                     return AccountRiskStatus(
                         broker="alpaca",
                         broker_mode="paper" if self.paper else "live",
@@ -122,6 +124,10 @@ class TradingBroker:
                         circuit_breaker_level=level,
                         manual_halt=bool(acct.get("manual_halt", False)),
                         open_positions_count=len(positions),
+                        total_exposure_pct=round(exp_pct_live, 4),
+                        cash_reserve_pct=round(max(0.0, 1.0 - exp_pct_live), 4),
+                        max_total_exposure_pct=risk_cfg.max_total_exposure_pct,
+                        allow_exceed_exposure_override=risk_cfg.allow_exceed_exposure_override,
                     )
             except Exception:
                 pass
@@ -144,6 +150,7 @@ class TradingBroker:
             bool(acct.get("manual_halt", False)), daily_pnl_pct, dd_pct, risk_cfg
         )
 
+        exp_pct = (mkt_val / equity) if equity > 0 else 0.0
         return AccountRiskStatus(
             broker="local_paper",
             broker_mode="paper",
@@ -156,6 +163,10 @@ class TradingBroker:
             circuit_breaker_level=level,
             manual_halt=bool(acct.get("manual_halt", False)),
             open_positions_count=len(positions),
+            total_exposure_pct=round(exp_pct, 4),
+            cash_reserve_pct=round(max(0.0, 1.0 - exp_pct), 4),
+            max_total_exposure_pct=risk_cfg.max_total_exposure_pct,
+            allow_exceed_exposure_override=risk_cfg.allow_exceed_exposure_override,
         )
 
     @staticmethod
@@ -233,6 +244,21 @@ class TradingBroker:
             raise BrokerError(f"已达最大同时持仓数上限 ({risk_cfg.max_open_positions})")
 
         cost = qty * limit_price
+
+        # Constraint 3: Total portfolio exposure cap (default 70%, reserving 30% rolling cash unless override ON)
+        current_invested = sum(p.qty * p.current_price for p in self.list_positions())
+        projected_exposure_pct = (current_invested + cost) / max(status.equity, 1.0)
+        if (
+            not risk_cfg.allow_exceed_exposure_override
+            and projected_exposure_pct > risk_cfg.max_total_exposure_pct + 1e-6
+        ):
+            reserve_pct = max(0.0, 1.0 - risk_cfg.max_total_exposure_pct)
+            raise BrokerError(
+                f"总仓位风控拦截：下单后总仓位将达 {projected_exposure_pct:.1%}，"
+                f"超过 {risk_cfg.max_total_exposure_pct:.0%} 上限（须保留 {reserve_pct:.0%} 现金滚动）。"
+                "如需特殊情况突破，请先在「选股条件与动态规则」手动开启特殊突破开关。"
+            )
+
         acct = self.db.load_kv("paper_account") or {"cash": 100_000.0}
         if not self.use_alpaca and cost > float(acct.get("cash", 0.0)):
             raise BrokerError(f"可用现金不足：需 ${cost:,.2f}，可用 ${float(acct.get('cash', 0.0)):,.2f}")

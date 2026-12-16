@@ -126,6 +126,7 @@ class QuantOrchestrator:
 
         # 5. Sub-hourly / 1H Timing & Semi-Auto / Auto Execution
         risk_status = self.broker.get_risk_status(cfg.risk_execution)
+        current_invested_val = sum(p.qty * p.current_price for p in self.broker.list_positions())
         signals: list[IntradaySignal] = []
         for dec in approved_decisions:
             sym = dec.symbol
@@ -145,6 +146,7 @@ class QuantOrchestrator:
                 timing_cfg=cfg.intraday_timing,
                 risk_cfg=cfg.risk_execution,
                 account_equity=risk_status.equity,
+                current_invested_value=current_invested_val,
             )
             if (
                 cfg.risk_execution.execution_mode == "auto"

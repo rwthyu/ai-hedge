@@ -91,7 +91,16 @@ export const OverviewPage: React.FC<Props> = ({
         <div className="card">
           <div className="metric-label">账户净值 ({risk?.broker || 'local_paper'} · {risk?.broker_mode || 'paper'})</div>
           <div className="metric-val">${(risk?.equity ?? 100000).toLocaleString()}</div>
-          <div className="metric-label">可用现金 ${(risk?.cash ?? 100000).toLocaleString()}</div>
+          <div className="metric-label">
+            可用现金 ${(risk?.cash ?? 100000).toLocaleString()} ({((risk?.cash_reserve_pct ?? 1) * 100).toFixed(1)}%)
+          </div>
+          <div className="metric-label" style={{ marginTop: 4 }}>
+            总仓位 <b>{((risk?.total_exposure_pct ?? 0) * 100).toFixed(1)}%</b> / 上限{' '}
+            {((risk?.max_total_exposure_pct ?? 0.7) * 100).toFixed(0)}%
+            {risk?.allow_exceed_exposure_override && (
+              <span className="badge badge-amber" style={{ marginLeft: 6 }}>特殊突破已开</span>
+            )}
+          </div>
         </div>
         <div className="card">
           <div className="metric-label">当日盈亏 / 组合最大回撤</div>
@@ -266,6 +275,103 @@ export const OverviewPage: React.FC<Props> = ({
         ) : (
           <div className="metric-label">尚未执行扫描，点击右上角「立即执行今日选股扫描」即可生成全链路漏斗。</div>
         )}
+      </div>
+
+      <div className="grid grid-2">
+        <div className="card">
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+            <h2 style={{ margin: 0 }}>当前持仓明细 ({(watchlist?.positions || []).length} 只)</h2>
+            <button className="btn" style={{ padding: '4px 10px', fontSize: 12 }} onClick={() => onNavigate('execution')}>
+              去持仓管理 →
+            </button>
+          </div>
+          {(watchlist?.positions || []).length === 0 ? (
+            <div className="metric-label">当前空仓，暂无持仓。</div>
+          ) : (
+            <div className="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>标的</th>
+                    <th>股数 / 市值</th>
+                    <th>成本 / 现价</th>
+                    <th>止损价</th>
+                    <th>浮盈 (R)</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(watchlist?.positions || []).map((p: any) => (
+                    <tr
+                      key={p.symbol}
+                      style={{ cursor: 'pointer' }}
+                      onClick={() => onNavigate('chart', p.symbol)}
+                      title="点击查看 K 线图"
+                    >
+                      <td>
+                        <b>{p.symbol}</b>{' '}
+                        <span className="badge badge-blue">{p.stage}</span>
+                      </td>
+                      <td>
+                        {p.qty} 股 (${(p.qty * p.current_price).toLocaleString(undefined, { maximumFractionDigits: 0 })})
+                      </td>
+                      <td>${p.avg_entry_price} / ${p.current_price}</td>
+                      <td className="neg">${p.current_stop_price}</td>
+                      <td className={p.unrealized_pnl >= 0 ? 'pos' : 'neg'}>
+                        ${p.unrealized_pnl} ({p.unrealized_r}R)
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+
+        <div className="card">
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+            <h2 style={{ margin: 0 }}>最近买卖成交与止损单状态</h2>
+            <button className="btn" style={{ padding: '4px 10px', fontSize: 12 }} onClick={() => onNavigate('execution')}>
+              查看全部日志 →
+            </button>
+          </div>
+          {(watchlist?.orders || []).length === 0 ? (
+            <div className="metric-label">暂无买卖成交记录。</div>
+          ) : (
+            <div className="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>时间</th>
+                    <th>标的 / 方向</th>
+                    <th>股数 / 价格</th>
+                    <th>成交状态</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(watchlist?.orders || []).slice(0, 6).map((o: any) => (
+                    <tr key={o.id}>
+                      <td style={{ fontSize: 11 }}>{o.created_at?.slice(5, 19).replace('T', ' ')}</td>
+                      <td>
+                        <b>{o.symbol}</b>{' '}
+                        <span className={`badge ${o.side === 'buy' ? 'badge-green' : 'badge-amber'}`}>
+                          {o.side === 'buy' ? '买入' : '卖出/止损'} · {o.order_type}
+                        </span>
+                      </td>
+                      <td>
+                        {o.qty} 股 @ {o.limit_price ? `$${o.limit_price}` : o.stop_price ? `止损 $${o.stop_price}` : '-'}
+                      </td>
+                      <td>
+                        <span className={`badge ${o.status === 'filled_paper' ? 'badge-green' : 'badge-blue'}`}>
+                          {o.status === 'filled_paper' ? '已成交 (模拟盘)' : o.status === 'active_stop' ? '止损单生效中' : o.status}
+                        </span>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
       </div>
 
       {backtest && (

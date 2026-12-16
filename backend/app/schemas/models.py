@@ -115,6 +115,8 @@ class RiskExecutionConfig(BaseModel):
     stop_order_type: Literal["stop_market", "stop_limit"] = "stop_market"
     risk_per_trade_pct: float = Field(0.01, ge=0.001, le=0.05)
     max_position_pct: float = Field(0.15, ge=0.02, le=0.50)
+    max_total_exposure_pct: float = Field(0.70, ge=0.10, le=1.0)
+    allow_exceed_exposure_override: bool = False
     max_open_positions: int = Field(6, ge=1, le=30)
     daily_loss_circuit_breaker: float = Field(-0.03, ge=-0.25, le=-0.005)
     portfolio_drawdown_breaker: float = Field(-0.10, ge=-0.50, le=-0.01)
@@ -150,6 +152,42 @@ class DynamicRulesConfig(BaseModel):
     rules: list[DynamicRuleDefinition] = Field(default_factory=list)
 
 
+class EtfRegimeAllocation(BaseModel):
+    defensive_target_pct: float = Field(0.50, ge=0.0, le=1.0)
+    max_equity_pct: float = Field(0.40, ge=0.0, le=1.0)
+    min_cash_pct: float = Field(0.10, ge=0.0, le=1.0)
+    stock_sleeve_max_exposure_hint: float = Field(0.70, ge=0.1, le=1.0)
+
+
+class PortfolioAllocationConfig(BaseModel):
+    total_capital_usd: float = Field(300_000.0, ge=10_000.0)
+    stock_sleeve_cap_usd: float = Field(100_000.0, ge=0.0)
+    etf_sleeve_capital_usd: float = Field(200_000.0, ge=0.0)
+    active_regime: Literal["bull", "neutral", "bear"] = "bull"
+    regimes: dict[Literal["bull", "neutral", "bear"], EtfRegimeAllocation] = Field(
+        default_factory=lambda: {
+            "bull": EtfRegimeAllocation(
+                defensive_target_pct=0.50,
+                max_equity_pct=0.40,
+                min_cash_pct=0.10,
+                stock_sleeve_max_exposure_hint=0.70,
+            ),
+            "neutral": EtfRegimeAllocation(
+                defensive_target_pct=0.55,
+                max_equity_pct=0.25,
+                min_cash_pct=0.20,
+                stock_sleeve_max_exposure_hint=0.50,
+            ),
+            "bear": EtfRegimeAllocation(
+                defensive_target_pct=0.60,
+                max_equity_pct=0.15,
+                min_cash_pct=0.25,
+                stock_sleeve_max_exposure_hint=0.35,
+            ),
+        }
+    )
+
+
 class StrategyConfigModel(BaseModel):
     universe: UniverseConfig = Field(default_factory=UniverseConfig)
     liquidity_filters: LiquidityFiltersConfig = Field(default_factory=LiquidityFiltersConfig)
@@ -159,6 +197,7 @@ class StrategyConfigModel(BaseModel):
     intraday_timing: IntradayTimingConfig = Field(default_factory=IntradayTimingConfig)
     risk_execution: RiskExecutionConfig = Field(default_factory=RiskExecutionConfig)
     dynamic_rules: DynamicRulesConfig = Field(default_factory=DynamicRulesConfig)
+    portfolio_allocation: PortfolioAllocationConfig = Field(default_factory=PortfolioAllocationConfig)
 
 
 # ---------------------------------------------------------------------------
@@ -456,6 +495,10 @@ class AccountRiskStatus(BaseModel):
     circuit_breaker_level: Literal["normal", "level1_daily_freeze", "level2_drawdown_tighten", "manual_halt"]
     manual_halt: bool
     open_positions_count: int
+    total_exposure_pct: float = 0.0
+    cash_reserve_pct: float = 1.0
+    max_total_exposure_pct: float = 0.70
+    allow_exceed_exposure_override: bool = False
     as_of: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 
 

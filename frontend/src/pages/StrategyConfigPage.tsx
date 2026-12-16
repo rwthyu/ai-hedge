@@ -507,6 +507,104 @@ export const StrategyConfigPage: React.FC<Props> = ({
                 }
               />
             </div>
+            <div className="field">
+              <label>单笔最大风险占净值 (%，默认 1%)</label>
+              <input
+                type="number"
+                step="0.2"
+                min="0.1"
+                max="5"
+                value={Number((draft.risk_execution.risk_per_trade_pct * 100).toFixed(2))}
+                onChange={(e) =>
+                  setDraft({
+                    ...draft,
+                    risk_execution: {
+                      ...draft.risk_execution,
+                      risk_per_trade_pct: Math.max(0.001, Math.min(0.05, Number(e.target.value) / 100)),
+                    },
+                  })
+                }
+              />
+            </div>
+            <div className="field">
+              <label>单股最大仓位上限 (%，默认 15%)</label>
+              <input
+                type="number"
+                step="1"
+                min="2"
+                max="50"
+                value={Number((draft.risk_execution.max_position_pct * 100).toFixed(1))}
+                onChange={(e) =>
+                  setDraft({
+                    ...draft,
+                    risk_execution: {
+                      ...draft.risk_execution,
+                      max_position_pct: Math.max(0.02, Math.min(0.5, Number(e.target.value) / 100)),
+                    },
+                  })
+                }
+              />
+            </div>
+            <div className="field">
+              <label>最大同时持仓只数 (默认 6 只)</label>
+              <input
+                type="number"
+                min="1"
+                max="30"
+                value={draft.risk_execution.max_open_positions}
+                onChange={(e) =>
+                  setDraft({
+                    ...draft,
+                    risk_execution: {
+                      ...draft.risk_execution,
+                      max_open_positions: Math.max(1, Math.min(30, Number(e.target.value))),
+                    },
+                  })
+                }
+              />
+            </div>
+            <div className="field">
+              <label>总仓位上限 (%，默认 70%，强留 30% 现金滚动)</label>
+              <input
+                type="number"
+                step="5"
+                min="10"
+                max="100"
+                value={Number(((draft.risk_execution.max_total_exposure_pct ?? 0.7) * 100).toFixed(0))}
+                onChange={(e) =>
+                  setDraft({
+                    ...draft,
+                    risk_execution: {
+                      ...draft.risk_execution,
+                      max_total_exposure_pct: Math.max(0.1, Math.min(1.0, Number(e.target.value) / 100)),
+                    },
+                  })
+                }
+              />
+            </div>
+            <div className="field">
+              <label>特殊情况：手动允许突破 70% 总仓位</label>
+              <select
+                value={String(Boolean(draft.risk_execution.allow_exceed_exposure_override))}
+                onChange={(e) =>
+                  setDraft({
+                    ...draft,
+                    risk_execution: {
+                      ...draft.risk_execution,
+                      allow_exceed_exposure_override: e.target.value === 'true',
+                    },
+                  })
+                }
+                style={
+                  draft.risk_execution.allow_exceed_exposure_override
+                    ? { borderColor: '#f59e0b', color: '#fcd34d' }
+                    : undefined
+                }
+              >
+                <option value="false">关闭（严格保留 30% 滚动现金，推荐）</option>
+                <option value="true">开启（特殊行情手动突破总仓位上限）</option>
+              </select>
+            </div>
           </div>
         </div>
       </div>

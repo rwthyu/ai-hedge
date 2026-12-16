@@ -51,8 +51,14 @@ def calculate_position_size(
     entry_price: float,
     initial_stop_price: float,
     risk_cfg: RiskExecutionConfig,
+    current_invested_value: float = 0.0,
 ) -> tuple[int, float, float]:
-    """Deterministic fixed-risk sizing capped by max single-position allocation."""
+    """
+    Deterministic triple-constrained position sizing:
+    1. Single-trade risk cap (default 1% of equity / 1R)
+    2. Single-stock max allocation cap (default 15% of equity)
+    3. Total portfolio exposure cap (default 70%, reserving 30% rolling cash unless special override is ON)
+    """
     one_r = max(entry_price - initial_stop_price, 0.01)
     max_risk_dollars = equity * risk_cfg.risk_per_trade_pct
     max_pos_dollars = equity * risk_cfg.max_position_pct
@@ -60,6 +66,13 @@ def calculate_position_size(
     shares_by_risk = int(math.floor(max_risk_dollars / one_r))
     shares_by_cap = int(math.floor(max_pos_dollars / max(entry_price, 0.01)))
     shares = max(0, min(shares_by_risk, shares_by_cap))
+
+    if not risk_cfg.allow_exceed_exposure_override:
+        max_total_dollars = equity * risk_cfg.max_total_exposure_pct
+        remaining_exposure = max(0.0, max_total_dollars - current_invested_value)
+        shares_by_total = int(math.floor(remaining_exposure / max(entry_price, 0.01)))
+        shares = max(0, min(shares, shares_by_total))
+
     return shares, round(shares * entry_price, 2), round(shares * one_r, 2)
 
 
@@ -74,6 +87,7 @@ def detect_intraday_entry_signal(
     timing_cfg: IntradayTimingConfig,
     risk_cfg: RiskExecutionConfig,
     account_equity: float,
+    current_invested_value: float = 0.0,
 ) -> IntradaySignal:
     """Detect sub-hourly / 1H pullback-to-EMA or VWAP breakout entry signals."""
     df = intraday_df.copy()
@@ -121,7 +135,9 @@ def detect_intraday_entry_signal(
 
     init_stop = compute_hybrid_initial_stop(c_now, technical.atr14, df, timing_cfg)
     one_r = round(max(c_now - init_stop, 0.01), 4)
-    shares, pos_val, risk_amt = calculate_position_size(account_equity, c_now, init_stop, risk_cfg)
+    shares, pos_val, risk_amt = calculate_position_size(
+        account_equity, c_now, init_stop, risk_cfg, current_invested_value=current_invested_value
+    )
     primary_stats = pattern.horizon_stats.get(pattern.primary_horizon)
 
     return IntradaySignal(

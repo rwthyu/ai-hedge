@@ -1,0 +1,1040 @@
+import React, { useEffect, useState } from 'react';
+import { Shield, TrendingUp, RefreshCw, Save, ArrowUpRight, ArrowDownRight } from 'lucide-react';
+import { ResponsiveContainer, PieChart, Pie, Cell, Tooltip, Legend } from 'recharts';
+import { api } from '../services/api';
+
+interface Props {
+  onOpenChart: (symbol: string) => void;
+}
+
+const REGIME_META: Record<
+  'bull' | 'neutral' | 'bear',
+  { label: string; color: string; desc: string }
+> = {
+  bull: {
+    label: '牛市模式 (Bull)',
+    color: '#10b981',
+    desc: '防守类 50% · 权益大盘 ≤ 40% · 现金 ≥ 10%',
+  },
+  neutral: {
+    label: '震荡市模式 (Neutral)',
+    color: '#f59e0b',
+    desc: '防守类 55% · 权益大盘 ≤ 25% · 现金 ≥ 20%',
+  },
+  bear: {
+    label: '熊市保守模式 (Bear)',
+    color: '#ef4444',
+    desc: '防守类 60% · 权益大盘 ≤ 15% · 现金 ≥ 25%',
+  },
+};
+
+const TemperatureGauge: React.FC<{ value: number; label: string }> = ({ value, label }) => {
+  const clamped = Math.max(0, Math.min(100, Number(value || 0)));
+  // Map 0..100 to angle -135deg .. +135deg
+  const angleDeg = -135 + (clamped / 100) * 270;
+  const rad = ((angleDeg - 90) * Math.PI) / 180;
+  const cx = 90;
+  const cy = 92;
+  const needleLen = 54;
+  const nx = cx + needleLen * Math.cos(rad);
+  const ny = cy + needleLen * Math.sin(rad);
+
+  const gradId = `gaugeGrad_${label.replace(/\s+/g, '')}`;
+  const valColor = clamped < 35 ? '#10b981' : clamped < 68 ? '#f59e0b' : '#ef4444';
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', minWidth: 170 }}>
+      <svg viewBox="0 0 180 142" width="176" height="138">
+        <defs>
+          <linearGradient id={gradId} x1="0%" y1="100%" x2="100%" y2="0%">
+            <stop offset="0%" stopColor="#10b981" />
+            <stop offset="50%" stopColor="#f59e0b" />
+            <stop offset="100%" stopColor="#ef4444" />
+          </linearGradient>
+        </defs>
+        {/* Background track */}
+        <path
+          d="M 38 134 A 66 66 0 1 1 142 134"
+          fill="none"
+          stroke="#1e293b"
+          strokeWidth="12"
+          strokeLinecap="round"
+        />
+        {/* Colored arc */}
+        <path
+          d="M 38 134 A 66 66 0 1 1 142 134"
+          fill="none"
+          stroke={`url(#${gradId})`}
+          strokeWidth="12"
+          strokeLinecap="round"
+        />
+        {/* Scale labels */}
+        <text x="24" y="138" fontSize="9" fill="#64748b">0</text>
+        <text x="16" y="76" fontSize="9" fill="#64748b">20</text>
+        <text x="84" y="18" fontSize="9" fill="#64748b">50</text>
+        <text x="150" y="76" fontSize="9" fill="#64748b">80</text>
+        <text x="144" y="138" fontSize="9" fill="#64748b">100</text>
+        {/* Needle */}
+        <line x1={cx} y1={cy} x2={nx} y2={ny} stroke="#f8fafc" strokeWidth="3" strokeLinecap="round" />
+        <circle cx={cx} cy={cy} r="5" fill="#f8fafc" />
+        {/* Value */}
+        <text x={cx} y="124" textAnchor="middle" fontSize="22" fontWeight="700" fill={valColor}>
+          {clamped.toFixed(1)}
+          <tspan fontSize="11" fill="#94a3b8">°C</tspan>
+        </text>
+      </svg>
+      <div style={{ fontSize: 12.5, fontWeight: 600, color: '#cbd5e1', marginTop: -4 }}>{label}</div>
+    </div>
+  );
+};
+
+export const EtfPortfolioPage: React.FC<Props> = ({ onOpenChart }) => {
+  const [status, setStatus] = useState<any>(null);
+  const [loading, setLoading] = useState(false);
+  const [msg, setMsg] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+
+  // Editable Dual-Sleeve Capital Inputs
+  const [totalCap, setTotalCap] = useState<number>(300000);
+  const [stockCap, setStockCap] = useState<number>(100000);
+  const [etfCap, setEtfCap] = useState<number>(200000);
+
+  // Editable Inverted Pyramid & Monthly DCA Plan State
+  const [pyrDraft, setPyrDraft] = useState<any>(null);
+  const [dcaDraft, setDcaDraft] = useState<any>(null);
+
+  // Order Ticket State
+  const [bucket, setBucket] = useState<'defensive' | 'equity_broad'>('defensive');
+  const [symbol, setSymbol] = useState<string>('TLT');
+  const [side, setSide] = useState<'buy' | 'sell'>('buy');
+  const [amountUsd, setAmountUsd] = useState<number>(20000);
+
+  const syncFromStatus = (data: any) => {
+    setStatus(data);
+    setTotalCap(data.total_capital_usd);
+    setStockCap(data.stock_sleeve.cap_usd);
+    setEtfCap(data.etf_sleeve.capital_base_usd);
+    if (data.plan?.pyramid) setPyrDraft(data.plan.pyramid);
+    if (data.plan?.dca) setDcaDraft(data.plan.dca);
+  };
+
+  const loadStatus = async () => {
+    setLoading(true);
+    try {
+      const data = await api.getEtfSleeveStatus();
+      syncFromStatus(data);
+    } catch (e: any) {
+      setErr(e.message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleSavePlan = async (resetAnchor = false) => {
+    setLoading(true);
+    setErr(null);
+    try {
+      const next = await api.updateEtfSleevePlan({
+        pyramid: pyrDraft
+          ? {
+              enabled: pyrDraft.enabled,
+              budget_usd: Number(pyrDraft.budget_usd),
+              anchor_price: Number(pyrDraft.anchor_price),
+              voo_symbol: pyrDraft.voo_symbol,
+              voo_weight: Number(pyrDraft.voo_weight),
+              qqq_symbol: pyrDraft.qqq_symbol,
+              qqq_weight: Number(pyrDraft.qqq_weight),
+              tiers: pyrDraft.tiers.map((t: any) => ({
+                tier: t.tier,
+                label: t.label,
+                drop_pct: Number(t.drop_pct),
+                weight: Number(t.weight),
+                executed: Boolean(t.executed),
+              })),
+            }
+          : undefined,
+        dca: dcaDraft
+          ? {
+              enabled: dcaDraft.enabled,
+              monthly_amount_usd: Number(dcaDraft.monthly_amount_usd),
+              dca_day_of_month: Number(dcaDraft.dca_day_of_month),
+              rebalance_band_pct: Number(dcaDraft.rebalance_band_pct),
+              defensive_symbol: dcaDraft.defensive_symbol,
+              equity_symbol: dcaDraft.equity_symbol,
+              cash_etf_symbol: dcaDraft.cash_etf_symbol,
+              last_dca_month: dcaDraft.last_dca_month || '',
+            }
+          : undefined,
+        reset_anchor_to_live: resetAnchor,
+      });
+      syncFromStatus(next);
+      setMsg(resetAnchor ? '已将倒金字塔基准价重置为今日 SPY 现价并刷新每日建议！' : '倒金字塔与每月定投计划已保存并立即生效！');
+    } catch (e: any) {
+      setErr(e.message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleExecuteSuggestion = async (sug: any) => {
+    setLoading(true);
+    setErr(null);
+    setMsg(null);
+    try {
+      const res = await api.executeEtfSuggestion({
+        symbol: sug.symbol,
+        side: sug.side,
+        amount_usd: sug.amount_usd,
+        bucket: sug.bucket,
+        source: sug.source,
+        tier: sug.tier,
+        inject_cashflow: Boolean(sug.inject_cashflow),
+      });
+      syncFromStatus(res.status);
+      setMsg(
+        `已执行「${sug.source_label}」：${sug.side === 'buy' ? '买入' : '卖出'} ${res.order.symbol} ${res.order.qty} 股 @ $${res.order.price}（$${res.order.amount_usd.toLocaleString()}）`,
+      );
+    } catch (e: any) {
+      setErr(e.message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadStatus();
+  }, []);
+
+  const handleSwitchRegime = async (regime: 'bull' | 'neutral' | 'bear') => {
+    setLoading(true);
+    setErr(null);
+    try {
+      const next = await api.updateEtfSleeveConfig({ active_regime: regime });
+      syncFromStatus(next);
+      setMsg(`已切换至「${REGIME_META[regime].label}」：${REGIME_META[regime].desc}`);
+    } catch (e: any) {
+      setErr(e.message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleSaveCapital = async () => {
+    setLoading(true);
+    setErr(null);
+    try {
+      const next = await api.updateEtfSleeveConfig({
+        total_capital_usd: totalCap,
+        stock_sleeve_cap_usd: stockCap,
+        etf_sleeve_capital_usd: etfCap,
+      });
+      syncFromStatus(next);
+      setMsg(`双仓资金配额已更新：总资金 $${totalCap.toLocaleString()} = 股票仓上限 $${stockCap.toLocaleString()} + ETF 仓 $${etfCap.toLocaleString()}`);
+    } catch (e: any) {
+      setErr(e.message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleSubmitOrder = async () => {
+    setLoading(true);
+    setErr(null);
+    setMsg(null);
+    try {
+      const res = await api.submitEtfSleeveOrder({
+        symbol,
+        side,
+        amount_usd: amountUsd,
+        bucket_override: bucket,
+      });
+      syncFromStatus(res.status);
+      setMsg(
+        `ETF 仓${side === 'buy' ? '买入' : '卖出'}成交：${res.order.symbol} ${res.order.qty} 股 @ $${res.order.price}（$${res.order.amount_usd.toLocaleString()}）`,
+      );
+    } catch (e: any) {
+      setErr(e.message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  if (!status) {
+    return <div className="card">加载 ETF 配置仓中...</div>;
+  }
+
+  const etf = status.etf_sleeve;
+  const stock = status.stock_sleeve;
+  const rules = status.regime_rules;
+  const reb = status.rebalance;
+  const diag = status.market_diagnostic;
+  const activeRegime: 'bull' | 'neutral' | 'bear' = status.active_regime;
+
+  const pieData = [
+    { name: '防守类 ETF (债/金)', value: Math.max(0, etf.defensive_usd), color: '#38bdf8' },
+    { name: '权益大盘 ETF', value: Math.max(0, etf.equity_broad_usd), color: '#10b981' },
+    { name: '现金储备', value: Math.max(0, etf.cash_usd), color: '#64748b' },
+  ];
+
+  const catalogList =
+    bucket === 'defensive' ? status.catalog?.defensive || [] : status.catalog?.equity_broad || [];
+
+  const etfInfoMap: Record<string, { name: string; bucket: 'defensive' | 'equity_broad' }> = {};
+  (status.catalog?.defensive || []).forEach((c: any) => {
+    etfInfoMap[c.symbol] = { name: c.name, bucket: 'defensive' };
+  });
+  (status.catalog?.equity_broad || []).forEach((c: any) => {
+    etfInfoMap[c.symbol] = { name: c.name, bucket: 'equity_broad' };
+  });
+
+  const renderEtfTitle = (sym: string, bucketHint?: string, clickable = true) => {
+    const clean = (sym || '').toUpperCase();
+    const info = etfInfoMap[clean];
+    const b = bucketHint || info?.bucket;
+    const tagLabel =
+      b === 'defensive' ? '防守债/金' : b === 'equity_broad' ? '权益大盘' : b === 'cash' ? '现金流' : 'ETF';
+    const tagBg =
+      b === 'defensive'
+        ? 'rgba(56,189,248,0.16)'
+        : b === 'equity_broad'
+          ? 'rgba(16,185,129,0.16)'
+          : 'rgba(148,163,184,0.18)';
+    const tagColor = b === 'defensive' ? '#7dd3fc' : b === 'equity_broad' ? '#6ee7b7' : '#cbd5e1';
+
+    return (
+      <div style={{ minWidth: 0 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+          <b
+            style={{
+              cursor: clickable && clean !== 'CASH' ? 'pointer' : 'default',
+              textDecoration: clickable && clean !== 'CASH' ? 'underline' : 'none',
+            }}
+            onClick={() => clickable && clean !== 'CASH' && onOpenChart(clean)}
+          >
+            {clean}
+          </b>
+          <span
+            style={{
+              fontSize: 10,
+              padding: '1px 5px',
+              borderRadius: 4,
+              background: tagBg,
+              color: tagColor,
+              fontWeight: 600,
+              whiteSpace: 'nowrap',
+            }}
+          >
+            {tagLabel}
+          </span>
+        </div>
+        {info?.name && (
+          <div
+            style={{
+              fontSize: 11,
+              color: 'var(--text-muted)',
+              marginTop: 2,
+              lineHeight: 1.35,
+            }}
+          >
+            {info.name}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  return (
+    <div className="grid" style={{ gap: 18 }}>
+      <div className="header-bar">
+        <div>
+          <h1>大盘与债券 ETF 核心配置仓（双仓隔离 · 牛熊动态配比）</h1>
+          <div className="metric-label">
+            总资金 ${status.total_capital_usd.toLocaleString()} = 股票波段仓上限 ${stock.cap_usd.toLocaleString()} + ETF 稳健仓 ${etf.capital_base_usd.toLocaleString()}
+          </div>
+        </div>
+        <button className="btn" disabled={loading} onClick={loadStatus}>
+          <RefreshCw size={14} /> 刷新净值与诊断
+        </button>
+      </div>
+
+      {msg && <div className="toast">{msg}</div>}
+      {err && (
+        <div
+          className="toast"
+          style={{ borderColor: 'var(--red)', background: 'rgba(239,68,68,0.14)', color: '#fca5a5' }}
+        >
+          {err}
+        </div>
+      )}
+
+      {/* US Market Temperature Dashboard (ETF Dashboard Style) */}
+      {status.market_temperature && (() => {
+        const mt = status.market_temperature;
+        const barColor = (pct: number) =>
+          pct < 35 ? '#10b981' : pct < 68 ? '#f59e0b' : '#ef4444';
+        const barBg = (pct: number) =>
+          pct < 35 ? 'rgba(16,185,129,0.14)' : pct < 68 ? 'rgba(245,158,11,0.14)' : 'rgba(239,68,68,0.14)';
+
+        return (
+          <div className="card" style={{ padding: '18px 20px' }}>
+            <div className="grid grid-2" style={{ alignItems: 'center', gap: 22 }}>
+              {/* Left: Dual Temperature Gauges + Market Status */}
+              <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
+                <div style={{ display: 'flex', justifyContent: 'center', gap: 24, flexWrap: 'wrap' }}>
+                  <TemperatureGauge value={mt.us_market_temp} label="美股大盘温度" />
+                  <TemperatureGauge value={mt.erp_temp} label="股债利差温度" />
+                </div>
+                <div style={{ marginTop: 12, textAlign: 'center' }}>
+                  <div style={{ fontSize: 14 }}>
+                    全市场温度状态：
+                    <b
+                      style={{
+                        color:
+                          mt.status_tone === 'cold'
+                            ? '#10b981'
+                            : mt.status_tone === 'hot'
+                              ? '#ef4444'
+                              : '#fcd34d',
+                      }}
+                    >
+                      {mt.status_label}
+                    </b>
+                  </div>
+                  <div className="metric-label" style={{ marginTop: 4, fontSize: 12 }}>
+                    {mt.action_hint}
+                  </div>
+                </div>
+              </div>
+
+              {/* Right: 6 Horizontal Temperature / Percentile Bars */}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                {(mt.bars || []).map((b: any) => {
+                  const pct = Math.max(4, Math.min(100, Number(b.pct || 0)));
+                  return (
+                    <div key={b.label} style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                      <div style={{ width: 96, textAlign: 'right', fontSize: 12.5, color: '#cbd5e1', flexShrink: 0 }}>
+                        {b.label}
+                      </div>
+                      <div
+                        style={{
+                          flex: 1,
+                          height: 24,
+                          borderRadius: 999,
+                          background: barBg(pct),
+                          position: 'relative',
+                          overflow: 'hidden',
+                        }}
+                      >
+                        <div
+                          style={{
+                            width: `${pct}%`,
+                            height: '100%',
+                            borderRadius: 999,
+                            background: barColor(pct),
+                            opacity: 0.78,
+                            transition: 'width 0.35s ease',
+                          }}
+                        />
+                        <div
+                          style={{
+                            position: 'absolute',
+                            inset: 0,
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            fontSize: 12,
+                            fontWeight: 700,
+                            color: '#f8fafc',
+                            textShadow: '0 1px 3px rgba(0,0,0,0.65)',
+                          }}
+                        >
+                          {b.value_text}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Market Regime Switcher + Auto SPY Diagnostic */}
+      <div className="card">
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
+          <div>
+            <h2 style={{ margin: '0 0 6px' }}>1. 市场周期切换（牛市 / 震荡 / 熊市保守规则）</h2>
+            <div className="metric-label">
+              SPY 均线自动诊断建议：
+              <b style={{ color: REGIME_META[diag.suggested_regime as 'bull' | 'neutral' | 'bear']?.color || '#fff' }}>
+                {' '}
+                {REGIME_META[diag.suggested_regime as 'bull' | 'neutral' | 'bear']?.label}
+              </b>
+              {diag.reason ? ` — ${diag.reason}` : ''}
+            </div>
+          </div>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            {(['bull', 'neutral', 'bear'] as const).map((r) => {
+              const active = activeRegime === r;
+              return (
+                <button
+                  key={r}
+                  className="btn"
+                  disabled={loading}
+                  onClick={() => handleSwitchRegime(r)}
+                  style={{
+                    borderColor: active ? REGIME_META[r].color : 'var(--border)',
+                    background: active ? `${REGIME_META[r].color}28` : 'var(--bg-elevated)',
+                    color: active ? '#fff' : 'var(--text-muted)',
+                    fontWeight: active ? 700 : 500,
+                  }}
+                >
+                  {REGIME_META[r].label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="grid grid-4" style={{ marginTop: 14 }}>
+          <div className="card" style={{ background: 'var(--bg-elevated)' }}>
+            <div className="metric-label">防守类 ETF (债/金) 占比</div>
+            <div className="metric-val" style={{ color: '#38bdf8' }}>
+              {(etf.defensive_pct * 100).toFixed(1)}%
+            </div>
+            <div className="metric-label">
+              目标 {(rules.defensive_target_pct * 100).toFixed(0)}% · 持仓 ${etf.defensive_usd.toLocaleString()}
+            </div>
+          </div>
+          <div className="card" style={{ background: 'var(--bg-elevated)' }}>
+            <div className="metric-label">权益大盘 ETF 占比</div>
+            <div
+              className="metric-val"
+              style={{ color: etf.equity_broad_pct > rules.max_equity_pct ? '#ef4444' : '#10b981' }}
+            >
+              {(etf.equity_broad_pct * 100).toFixed(1)}%
+            </div>
+            <div className="metric-label">
+              上限 ≤ {(rules.max_equity_pct * 100).toFixed(0)}% · 持仓 ${etf.equity_broad_usd.toLocaleString()}
+            </div>
+          </div>
+          <div className="card" style={{ background: 'var(--bg-elevated)' }}>
+            <div className="metric-label">ETF 仓现金储备</div>
+            <div
+              className="metric-val"
+              style={{ color: etf.cash_pct < rules.min_cash_pct ? '#ef4444' : '#e2e8f0' }}
+            >
+              {(etf.cash_pct * 100).toFixed(1)}%
+            </div>
+            <div className="metric-label">
+              底线 ≥ {(rules.min_cash_pct * 100).toFixed(0)}% · 可用 ${etf.cash_usd.toLocaleString()}
+            </div>
+          </div>
+          <div className="card" style={{ background: 'var(--bg-elevated)' }}>
+            <div className="metric-label">股票波段仓配额隔离</div>
+            <div className="metric-val" style={{ fontSize: 20 }}>
+              ${stock.invested_usd.toLocaleString()} / ${stock.cap_usd.toLocaleString()}
+            </div>
+            <div className="metric-label">
+              当前周期建议股票总仓位 ≤ {(stock.max_exposure_hint_pct * 100).toFixed(0)}%
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Daily Review Actionable Suggestions (One-Click Buy / Sell) */}
+      <div className="card" style={{ borderColor: 'rgba(59,130,246,0.55)' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10, flexWrap: 'wrap', gap: 8 }}>
+          <div>
+            <h2 style={{ margin: '0 0 4px' }}>
+              每日 ETF 审核建议中心 ({(status.daily_review || []).length} 条可执行建议)
+            </h2>
+            <div className="metric-label">
+              自动汇总：倒金字塔触发档位 + ±5% 偏离硬再平衡 + 本月定投免税补短板（点击按钮即按当前风控规则执行）
+            </div>
+          </div>
+        </div>
+        {(status.daily_review || []).length === 0 ? (
+          <div className="metric-label">当前配比均衡且暂无新触发档位，继续持有观察即可。</div>
+        ) : (
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>来源 / 级别</th>
+                  <th>标的 / 方向</th>
+                  <th>建议金额 / 约股数</th>
+                  <th>触发理由</th>
+                  <th>一键执行</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(status.daily_review || []).map((sug: any) => (
+                  <tr key={sug.id}>
+                    <td>
+                      <span
+                        className={`badge ${
+                          sug.source === 'pyramid'
+                            ? 'badge-purple'
+                            : sug.source === 'dca'
+                              ? 'badge-blue'
+                              : 'badge-amber'
+                        }`}
+                      >
+                        {sug.source_label}
+                      </span>
+                    </td>
+                    <td>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                        {renderEtfTitle(sug.symbol, sug.bucket)}
+                        <div>
+                          <span className={`badge ${sug.side === 'buy' ? 'badge-green' : 'badge-red'}`}>
+                            {sug.side === 'buy' ? '建议买入' : '建议卖出'}
+                          </span>
+                        </div>
+                      </div>
+                    </td>
+                    <td>
+                      <b>${sug.amount_usd.toLocaleString()}</b>
+                      <div className="metric-label" style={{ fontSize: 11 }}>
+                        约 {sug.est_qty} 股 @ ${sug.price}
+                      </div>
+                    </td>
+                    <td style={{ fontSize: 12, color: '#cbd5e1', maxWidth: 380 }}>{sug.reason}</td>
+                    <td>
+                      <button
+                        className={`btn ${sug.side === 'buy' ? 'btn-success' : 'btn-danger'}`}
+                        disabled={loading}
+                        onClick={() => handleExecuteSuggestion(sug)}
+                      >
+                        {sug.side === 'buy' ? <ArrowUpRight size={13} /> : <ArrowDownRight size={13} />}
+                        {sug.source === 'dca'
+                          ? '注入现金流并买入'
+                          : sug.side === 'buy'
+                            ? '一键买入'
+                            : '一键卖出'}
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {/* Editable Part 1 (Inverted Pyramid) + Part 2 (Monthly DCA & Rebalance Plan) */}
+      {pyrDraft && dcaDraft && (
+        <div className="grid grid-2">
+          <div className="card">
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10, flexWrap: 'wrap', gap: 8 }}>
+              <h2 style={{ margin: 0 }}>倒金字塔 4 档买入计划（跌得越多买得越多）</h2>
+              <div style={{ display: 'flex', gap: 6 }}>
+                <button className="btn" style={{ padding: '4px 9px', fontSize: 11 }} disabled={loading} onClick={() => handleSavePlan(true)}>
+                  重置基准为今日 SPY (${pyrDraft.current_spy_price})
+                </button>
+                <button className="btn btn-primary" style={{ padding: '4px 9px', fontSize: 11 }} disabled={loading} onClick={() => handleSavePlan(false)}>
+                  <Save size={12} /> 保存计划
+                </button>
+              </div>
+            </div>
+            <div className="form-grid" style={{ marginBottom: 10 }}>
+              <div className="field">
+                <label>倒金字塔总预算 ($)</label>
+                <input
+                  type="number"
+                  step="5000"
+                  value={pyrDraft.budget_usd}
+                  onChange={(e) => setPyrDraft({ ...pyrDraft, budget_usd: Number(e.target.value) })}
+                />
+              </div>
+              <div className="field">
+                <label>SPY 基准锚定价 (当前 ${pyrDraft.current_spy_price})</label>
+                <input
+                  type="number"
+                  step="1"
+                  value={pyrDraft.anchor_price}
+                  onChange={(e) => setPyrDraft({ ...pyrDraft, anchor_price: Number(e.target.value) })}
+                />
+              </div>
+              <div className="field">
+                <label>主力宽基 / 权重</label>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <input
+                    value={pyrDraft.voo_symbol}
+                    onChange={(e) => setPyrDraft({ ...pyrDraft, voo_symbol: e.target.value.toUpperCase() })}
+                    style={{ width: 70 }}
+                  />
+                  <input
+                    type="number"
+                    step="0.05"
+                    value={pyrDraft.voo_weight}
+                    onChange={(e) => setPyrDraft({ ...pyrDraft, voo_weight: Number(e.target.value) })}
+                  />
+                </div>
+                {etfInfoMap[pyrDraft.voo_symbol]?.name && (
+                  <span style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
+                    {etfInfoMap[pyrDraft.voo_symbol].name}
+                  </span>
+                )}
+              </div>
+              <div className="field">
+                <label>成长宽基 / 权重</label>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <input
+                    value={pyrDraft.qqq_symbol}
+                    onChange={(e) => setPyrDraft({ ...pyrDraft, qqq_symbol: e.target.value.toUpperCase() })}
+                    style={{ width: 70 }}
+                  />
+                  <input
+                    type="number"
+                    step="0.05"
+                    value={pyrDraft.qqq_weight}
+                    onChange={(e) => setPyrDraft({ ...pyrDraft, qqq_weight: Number(e.target.value) })}
+                  />
+                </div>
+                {etfInfoMap[pyrDraft.qqq_symbol]?.name && (
+                  <span style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
+                    {etfInfoMap[pyrDraft.qqq_symbol].name}
+                  </span>
+                )}
+              </div>
+            </div>
+            <div className="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>档位</th>
+                    <th>跌幅 %</th>
+                    <th>权重 %</th>
+                    <th>触发价 (SPY)</th>
+                    <th>本档金额</th>
+                    <th>状态</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(pyrDraft.tiers || []).map((t: any, idx: number) => (
+                    <tr key={t.tier}>
+                      <td>第 {t.tier} 档</td>
+                      <td>
+                        <input
+                          type="number"
+                          step="1"
+                          value={Math.round(t.drop_pct * 100)}
+                          onChange={(e) => {
+                            const next = [...pyrDraft.tiers];
+                            next[idx] = { ...t, drop_pct: Number(e.target.value) / 100 };
+                            setPyrDraft({ ...pyrDraft, tiers: next });
+                          }}
+                          style={{ width: 58, background: 'var(--bg-elevated)', border: '1px solid var(--border)', color: 'var(--text)', padding: '3px 5px', borderRadius: 4, fontSize: 12 }}
+                        />
+                      </td>
+                      <td>
+                        <input
+                          type="number"
+                          step="5"
+                          value={Math.round(t.weight * 100)}
+                          onChange={(e) => {
+                            const next = [...pyrDraft.tiers];
+                            next[idx] = { ...t, weight: Number(e.target.value) / 100 };
+                            setPyrDraft({ ...pyrDraft, tiers: next });
+                          }}
+                          style={{ width: 54, background: 'var(--bg-elevated)', border: '1px solid var(--border)', color: 'var(--text)', padding: '3px 5px', borderRadius: 4, fontSize: 12 }}
+                        />
+                      </td>
+                      <td>${t.trigger_spy_price}</td>
+                      <td><b>${(t.amount_usd || 0).toLocaleString()}</b></td>
+                      <td>
+                        <span
+                          className={`badge ${
+                            t.status === 'executed'
+                              ? 'badge-green'
+                              : t.status === 'triggered'
+                                ? 'badge-amber'
+                                : 'badge-blue'
+                          }`}
+                        >
+                          {t.status === 'executed' ? '已执行' : t.status === 'triggered' ? '已触发待买' : '等待下跌'}
+                        </span>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div className="card">
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+              <h2 style={{ margin: 0 }}>每月定投 & 现金流再平衡计划</h2>
+              <button className="btn btn-primary" style={{ padding: '4px 9px', fontSize: 11 }} disabled={loading} onClick={() => handleSavePlan(false)}>
+                <Save size={12} /> 保存定投计划
+              </button>
+            </div>
+            <div className="form-grid" style={{ marginBottom: 12 }}>
+              <div className="field">
+                <label>每月定投新增现金流 ($)</label>
+                <input
+                  type="number"
+                  step="500"
+                  value={dcaDraft.monthly_amount_usd}
+                  onChange={(e) => setDcaDraft({ ...dcaDraft, monthly_amount_usd: Number(e.target.value) })}
+                />
+              </div>
+              <div className="field">
+                <label>每月定投日 (1~28号)</label>
+                <input
+                  type="number"
+                  min="1"
+                  max="28"
+                  value={dcaDraft.dca_day_of_month}
+                  onChange={(e) => setDcaDraft({ ...dcaDraft, dca_day_of_month: Number(e.target.value) })}
+                />
+              </div>
+              <div className="field">
+                <label>硬再平衡偏离阈值 (±%)</label>
+                <input
+                  type="number"
+                  step="1"
+                  min="1"
+                  max="20"
+                  value={Math.round((dcaDraft.rebalance_band_pct ?? 0.05) * 100)}
+                  onChange={(e) => setDcaDraft({ ...dcaDraft, rebalance_band_pct: Number(e.target.value) / 100 })}
+                />
+              </div>
+              <div className="field">
+                <label>首选防守定投 ETF</label>
+                <select
+                  value={dcaDraft.defensive_symbol}
+                  onChange={(e) => setDcaDraft({ ...dcaDraft, defensive_symbol: e.target.value })}
+                >
+                  {(status.catalog?.defensive || []).map((c: any) => (
+                    <option key={c.symbol} value={c.symbol}>{c.symbol} — {c.name}</option>
+                  ))}
+                </select>
+              </div>
+              <div className="field">
+                <label>首选权益定投 ETF</label>
+                <select
+                  value={dcaDraft.equity_symbol}
+                  onChange={(e) => setDcaDraft({ ...dcaDraft, equity_symbol: e.target.value })}
+                >
+                  {(status.catalog?.equity_broad || []).map((c: any) => (
+                    <option key={c.symbol} value={c.symbol}>{c.symbol} — {c.name}</option>
+                  ))}
+                </select>
+              </div>
+            </div>
+            <div className="metric-label" style={{ background: 'var(--bg-elevated)', padding: '10px 12px', borderRadius: 8, lineHeight: 1.6 }}>
+              <b>智能再平衡逻辑：</b><br/>
+              1. 每月新增定投资金优先 100% 买入当前缺口最大的类别（只买不卖，减少税费与摩擦）；<br/>
+              2. 当防守类或权益大盘偏离当前周期目标超过 <b>±{Math.round((dcaDraft.rebalance_band_pct ?? 0.05) * 100)}%</b> 时，上方「每日审核建议中心」会自动生成一键买入/卖出调仓建议；<br/>
+              3. 最近定投月份：<b>{dcaDraft.last_dca_month || '尚未执行'}</b>。
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Allocation Pie + Rebalance Guidance & Dual-Sleeve Capital Settings */}
+      <div className="grid grid-2">
+        <div className="card">
+          <h2>2. ETF 仓实际分布与再平衡空间</h2>
+          <div style={{ width: '100%', height: 220 }}>
+            <ResponsiveContainer>
+              <PieChart>
+                <Pie data={pieData} dataKey="value" nameKey="name" cx="50%" cy="50%" innerRadius={52} outerRadius={84}>
+                  {pieData.map((entry, idx) => (
+                    <Cell key={idx} fill={entry.color} />
+                  ))}
+                </Pie>
+                <Tooltip
+                  formatter={(v: any) => `$${Number(v).toLocaleString()}`}
+                  contentStyle={{ background: '#121827', border: '1px solid #253047' }}
+                />
+                <Legend />
+              </PieChart>
+            </ResponsiveContainer>
+          </div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 12.5, marginTop: 8 }}>
+            <div>
+              <Shield size={13} style={{ verticalAlign: 'middle', color: '#38bdf8' }} />{' '}
+              防守类目标差额：
+              <b className={reb.defensive_delta_usd >= 0 ? 'pos' : 'warn'}>
+                {reb.defensive_delta_usd >= 0
+                  ? `还可增配 $${reb.defensive_delta_usd.toLocaleString()}`
+                  : `超配 $${Math.abs(reb.defensive_delta_usd).toLocaleString()}`}
+              </b>
+            </div>
+            <div>
+              <TrendingUp size={13} style={{ verticalAlign: 'middle', color: '#10b981' }} />{' '}
+              权益大盘剩余额度：
+              <b className={reb.equity_remaining_room_usd >= 0 ? 'pos' : 'neg'}>
+                {reb.equity_remaining_room_usd >= 0
+                  ? `最多还可买 $${reb.equity_remaining_room_usd.toLocaleString()}`
+                  : `已超上限 $${Math.abs(reb.equity_remaining_room_usd).toLocaleString()}（建议减仓）`}
+              </b>
+            </div>
+            <div className="metric-label">
+              最低保留现金底线：${reb.min_cash_usd.toLocaleString()}（当前富余可动用缓冲：${reb.cash_buffer_usd.toLocaleString()}）
+            </div>
+          </div>
+        </div>
+
+        <div className="card">
+          <h2>3. 双仓资金配额与 ETF 独立调仓下单</h2>
+          <div className="form-grid" style={{ marginBottom: 14 }}>
+            <div className="field">
+              <label>总资金 ($)</label>
+              <input type="number" step="10000" value={totalCap} onChange={(e) => setTotalCap(Number(e.target.value))} />
+            </div>
+            <div className="field">
+              <label>股票波段仓上限 ($)</label>
+              <input type="number" step="10000" value={stockCap} onChange={(e) => setStockCap(Number(e.target.value))} />
+            </div>
+            <div className="field">
+              <label>ETF 配置仓资金 ($)</label>
+              <input type="number" step="10000" value={etfCap} onChange={(e) => setEtfCap(Number(e.target.value))} />
+            </div>
+          </div>
+          <button className="btn" style={{ marginBottom: 16 }} disabled={loading} onClick={handleSaveCapital}>
+            <Save size={14} /> 保存双仓资金配额
+          </button>
+
+          <div style={{ borderTop: '1px solid var(--border)', paddingTop: 14 }}>
+            <div className="form-grid" style={{ marginBottom: 12 }}>
+              <div className="field">
+                <label>ETF 类别</label>
+                <select
+                  value={bucket}
+                  onChange={(e) => {
+                    const nextB = e.target.value as 'defensive' | 'equity_broad';
+                    setBucket(nextB);
+                    setSymbol(nextB === 'defensive' ? 'TLT' : 'SPY');
+                  }}
+                >
+                  <option value="defensive">防守类 ETF (债券 / 短债 / 黄金)</option>
+                  <option value="equity_broad">权益大盘 ETF (标普 / 纳指 / 行业)</option>
+                </select>
+              </div>
+              <div className="field">
+                <label>选择标的</label>
+                <select value={symbol} onChange={(e) => setSymbol(e.target.value)}>
+                  {catalogList.map((c: any) => (
+                    <option key={c.symbol} value={c.symbol}>
+                      {c.symbol} — {c.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="field">
+                <label>方向</label>
+                <select value={side} onChange={(e) => setSide(e.target.value as 'buy' | 'sell')}>
+                  <option value="buy">买入建仓 / 加仓</option>
+                  <option value="sell">卖出减仓</option>
+                </select>
+              </div>
+              <div className="field">
+                <label>交易金额 ($)</label>
+                <input
+                  type="number"
+                  step="5000"
+                  value={amountUsd}
+                  onChange={(e) => setAmountUsd(Number(e.target.value))}
+                />
+              </div>
+            </div>
+            <button
+              className={`btn ${side === 'buy' ? 'btn-success' : 'btn-danger'}`}
+              disabled={loading}
+              onClick={handleSubmitOrder}
+            >
+              {side === 'buy' ? <ArrowUpRight size={14} /> : <ArrowDownRight size={14} />}
+              执行 ETF 仓{side === 'buy' ? '买入' : '卖出'}（受当前周期配比硬校验）
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* ETF Sleeve Positions & Order History */}
+      <div className="grid grid-2">
+        <div className="card">
+          <h2>4. ETF 仓当前持仓 ({status.positions.length} 只)</h2>
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>标的 / 类别</th>
+                  <th>股数</th>
+                  <th>成本 / 现价</th>
+                  <th>市值</th>
+                  <th>浮盈</th>
+                </tr>
+              </thead>
+              <tbody>
+                {status.positions.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="metric-label">暂无 ETF 持仓，可在上方按当前牛/熊市配比建仓。</td>
+                  </tr>
+                ) : (
+                  status.positions.map((p: any) => (
+                    <tr key={p.symbol} style={{ cursor: 'pointer' }} onClick={() => onOpenChart(p.symbol)}>
+                      <td>{renderEtfTitle(p.symbol, p.bucket, false)}</td>
+                      <td>{p.qty}</td>
+                      <td>${p.avg_price} / ${p.current_price}</td>
+                      <td>${p.market_value.toLocaleString()}</td>
+                      <td className={p.unrealized_pnl >= 0 ? 'pos' : 'neg'}>
+                        ${p.unrealized_pnl} ({p.unrealized_pnl_pct}%)
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div className="card">
+          <h2>5. ETF 仓调仓记录</h2>
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>时间</th>
+                  <th>标的 / 方向</th>
+                  <th>股数 @ 价格</th>
+                  <th>金额 / 周期</th>
+                </tr>
+              </thead>
+              <tbody>
+                {status.orders.length === 0 ? (
+                  <tr>
+                    <td colSpan={4} className="metric-label">暂无调仓记录</td>
+                  </tr>
+                ) : (
+                  status.orders.slice(0, 10).map((o: any) => (
+                    <tr key={o.id}>
+                      <td style={{ fontSize: 11 }}>{o.created_at?.slice(5, 19).replace('T', ' ')}</td>
+                      <td>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+                          {renderEtfTitle(o.symbol, o.bucket)}
+                          <div>
+                            <span className={`badge ${o.side === 'buy' ? 'badge-green' : o.side === 'deposit' ? 'badge-blue' : 'badge-red'}`}>
+                              {o.side === 'buy' ? '买入' : o.side === 'deposit' ? '现金流注入' : '卖出'}
+                            </span>
+                          </div>
+                        </div>
+                      </td>
+                      <td>{o.qty} @ ${o.price}</td>
+                      <td>${o.amount_usd.toLocaleString()} ({o.regime})</td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};

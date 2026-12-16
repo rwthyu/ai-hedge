@@ -115,3 +115,76 @@ def test_tiered_circuit_breaker_and_duplicate_order_protection(tmp_path):
     tight_orders = broker.enforce_level2_stop_tightening(risk_cfg, atr_by_symbol={"AAPL": 2.0})
     assert len(tight_orders) == 1
     assert tight_orders[0].stop_price == 97.0  # 100 - 1.5*2.0
+
+
+def test_total_exposure_70_percent_cap_and_special_override(tmp_path):
+    db = StorageDB(db_path=tmp_path / "exp_test.db")
+    broker = TradingBroker(db=db, initial_cash=100_000.0)
+    risk_cfg = RiskExecutionConfig(
+        max_open_positions=6,
+        max_position_pct=0.15,
+        max_total_exposure_pct=0.70,
+        allow_exceed_exposure_override=False,
+    )
+
+    # Buy 4 positions of $15,000 each = $60,000 (60% exposure) -> all succeed
+    for sym in ("AAPL", "MSFT", "NVDA", "META"):
+        broker.submit_entry_order(sym, "stock", 150, 100.0, 95.0, risk_cfg)
+
+    # 5th position of $15,000 would push exposure to 75% > 70% cap -> MUST be blocked!
+    with pytest.raises(BrokerError, match="总仓位风控拦截"):
+        broker.submit_entry_order("GOOGL", "stock", 150, 100.0, 95.0, risk_cfg)
+
+    # Position sizing automatically caps suggested shares to remaining 10% ($10,000 = 100 shares)
+    shares, pos_val, _ = calculate_position_size(
+        100_000.0, 100.0, 95.0, risk_cfg, current_invested_value=60_000.0
+    )
+    assert shares == 100 and pos_val == 10_000.0
+
+    # Enabling manual special override allows exceeding 70%
+    override_cfg = risk_cfg.model_copy(update={"allow_exceed_exposure_override": True})
+    order, _ = broker.submit_entry_order("GOOGL", "stock", 150, 100.0, 95.0, override_cfg)
+    assert order.status == "filled_paper"
+
+
+def test_etf_sleeve_bull_and_bear_regime_hard_limits(tmp_path):
+    from app.core.etf_sleeve import EtfSleeveError, EtfSleeveManager
+    from app.schemas.models import PortfolioAllocationConfig
+
+    db = StorageDB(db_path=tmp_path / "etf_test.db")
+    mgr = EtfSleeveManager(db)
+    alloc = PortfolioAllocationConfig(
+        total_capital_usd=300_000.0,
+        stock_sleeve_cap_usd=100_000.0,
+        etf_sleeve_capital_usd=200_000.0,
+        active_regime="bull",
+    )
+
+    # Bull regime: defensive 50% ($100k), equity <= 40% ($80k), min cash >= 10% ($20k)
+    mgr.submit_order("TLT", "buy", amount_usd=100_000.0, qty=None, price=100.0, alloc_cfg=alloc)
+    mgr.submit_order("SPY", "buy", amount_usd=80_000.0, qty=None, price=500.0, alloc_cfg=alloc)
+
+    # Buying more SPY would exceed 40% equity cap AND breach 10% cash floor -> MUST block
+    with pytest.raises(EtfSleeveError):
+        mgr.submit_order("QQQ", "buy", amount_usd=5_000.0, qty=None, price=500.0, alloc_cfg=alloc)
+
+    # Bear regime: equity <= 15% ($30k), cash >= 25% ($50k)
+    db2 = StorageDB(db_path=tmp_path / "etf_bear.db")
+    mgr2 = EtfSleeveManager(db2)
+    bear_alloc = alloc.model_copy(update={"active_regime": "bear"})
+    with pytest.raises(EtfSleeveError, match="权益大盘 ETF 上限拦截"):
+        mgr2.submit_order("SPY", "buy", amount_usd=40_000.0, qty=None, price=500.0, alloc_cfg=bear_alloc)
+    mgr2.submit_order("SPY", "buy", amount_usd=25_000.0, qty=None, price=500.0, alloc_cfg=bear_alloc)
+    mgr2.submit_order("TLT", "buy", amount_usd=120_000.0, qty=None, price=100.0, alloc_cfg=bear_alloc)
+    # Remaining cash is $55k (27.5% >= 25%); buying $10k more would breach 25% cash floor -> MUST block
+    with pytest.raises(EtfSleeveError, match="现金留存风控拦截"):
+        mgr2.submit_order("GLD", "buy", amount_usd=10_000.0, qty=None, price=250.0, alloc_cfg=bear_alloc)
+
+    # Verify daily review generates pyramid, rebalance, and monthly DCA suggestions
+    st = mgr2.get_status(bear_alloc, price_lookup={"SPY": 500.0, "TLT": 100.0})
+    plan_view, suggestions = mgr2.build_plan_and_daily_review(
+        st, {"SPY": 650.0, "VOO": 600.0, "QQQ": 590.0, "IEF": 92.0}
+    )
+    assert len(plan_view["pyramid"]["tiers"]) == 4
+    assert any(s["source"] == "pyramid" for s in suggestions)
+    assert any(s["source"] == "dca" for s in suggestions)

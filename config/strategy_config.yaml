@@ -29,6 +29,8 @@ universe:
   - JD
   - BILI
   - TCEHY
+  - ICE
+  - IBM
   etfs:
   - SPY
   - QQQ
@@ -40,6 +42,7 @@ universe:
   - XLV
   - GLD
   - TLT
+  - IEF
   benchmark: SPY
 liquidity_filters:
   min_market_cap_usd: 5000000000.0
@@ -105,6 +108,8 @@ risk_execution:
   stop_order_type: stop_market
   risk_per_trade_pct: 0.01
   max_position_pct: 0.15
+  max_total_exposure_pct: 0.7
+  allow_exceed_exposure_override: false
   max_open_positions: 6
   daily_loss_circuit_breaker: -0.03
   portfolio_drawdown_breaker: -0.1
@@ -144,3 +149,24 @@ dynamic_rules:
       - -0.015
       - 0.015
     action: evaluate_pullback_probability
+portfolio_allocation:
+  total_capital_usd: 300000.0
+  stock_sleeve_cap_usd: 100000.0
+  etf_sleeve_capital_usd: 200000.0
+  active_regime: bull
+  regimes:
+    bull:
+      defensive_target_pct: 0.5
+      max_equity_pct: 0.4
+      min_cash_pct: 0.1
+      stock_sleeve_max_exposure_hint: 0.7
+    neutral:
+      defensive_target_pct: 0.55
+      max_equity_pct: 0.25
+      min_cash_pct: 0.2
+      stock_sleeve_max_exposure_hint: 0.5
+    bear:
+      defensive_target_pct: 0.6
+      max_equity_pct: 0.15
+      min_cash_pct: 0.25
+      stock_sleeve_max_exposure_hint: 0.35

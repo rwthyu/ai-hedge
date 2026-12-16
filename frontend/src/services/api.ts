@@ -84,6 +84,8 @@ export interface StrategyConfig {
     stop_order_type: 'stop_market' | 'stop_limit';
     risk_per_trade_pct: number;
     max_position_pct: number;
+    max_total_exposure_pct: number;
+    allow_exceed_exposure_override: boolean;
     max_open_positions: number;
     daily_loss_circuit_breaker: number;
     portfolio_drawdown_breaker: number;
@@ -230,6 +232,27 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify({ symbol, category }),
     }),
+  getEtfSleeveStatus: () => req<any>('/api/etf-sleeve/status'),
+  updateEtfSleeveConfig: (payload: any) =>
+    req<any>('/api/etf-sleeve/config', { method: 'PUT', body: JSON.stringify(payload) }),
+  submitEtfSleeveOrder: (payload: {
+    symbol: string;
+    side: 'buy' | 'sell';
+    amount_usd?: number;
+    qty?: number;
+    bucket_override?: 'defensive' | 'equity_broad';
+  }) => req<any>('/api/etf-sleeve/order', { method: 'POST', body: JSON.stringify(payload) }),
+  updateEtfSleevePlan: (payload: { pyramid?: any; dca?: any; reset_anchor_to_live?: boolean }) =>
+    req<any>('/api/etf-sleeve/plan', { method: 'PUT', body: JSON.stringify(payload) }),
+  executeEtfSuggestion: (payload: {
+    symbol: string;
+    side: 'buy' | 'sell';
+    amount_usd: number;
+    bucket: 'defensive' | 'equity_broad';
+    source: 'pyramid' | 'dca' | 'rebalance';
+    tier?: number;
+    inject_cashflow?: boolean;
+  }) => req<any>('/api/etf-sleeve/execute-suggestion', { method: 'POST', body: JSON.stringify(payload) }),
   listCustomIndicators: () =>
     req<{ indicators: { id: string; name: string; description: string; code: string; enabled: boolean }[] }>(
       '/api/indicators/custom',
