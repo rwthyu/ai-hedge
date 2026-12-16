@@ -44,11 +44,12 @@ jobs:
         with:
           python-version: "3.12"
           cache: "pip"
+          cache-dependency-path: "backend/requirements.txt"
 
       - name: Install Python dependencies for ETF snapshot
         run: |
           python -m pip install --upgrade pip
-          pip install pandas numpy pydantic pyyaml yfinance
+          pip install pandas numpy pydantic pyyaml yfinance pyarrow httpx
 
       - name: Generate daily ETF temperature & strategy snapshot JSON
         run: |
