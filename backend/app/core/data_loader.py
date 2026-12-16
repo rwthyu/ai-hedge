@@ -320,12 +320,12 @@ class MarketDataLoader:
             mtime = datetime.fromtimestamp(cache_file.stat().st_mtime, tz=timezone.utc)
             if datetime.now(timezone.utc) - mtime < timedelta(hours=12):
                 df = pd.read_parquet(cache_file)
-                if len(df) >= 200:
+                if len(df) >= 1:
                     return df
 
         if self.mode in ("auto", "live"):
             df = self._fetch_yfinance_daily(symbol, years=years)
-            if df is not None and len(df) >= 60:
+            if df is not None and len(df) >= 1:
                 self.last_source = "yfinance"
                 df.to_parquet(cache_file)
                 return df
@@ -344,7 +344,7 @@ class MarketDataLoader:
     ) -> pd.DataFrame:
         if self.mode in ("auto", "live"):
             df = self._fetch_yfinance_intraday(symbol, timeframe=timeframe, extended=extended_history)
-            if df is not None and len(df) >= 30:
+            if df is not None and len(df) >= 1:
                 self.last_source = "yfinance"
                 return df
 

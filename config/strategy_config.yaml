@@ -31,6 +31,9 @@ universe:
   - TCEHY
   - ICE
   - IBM
+  - NOW
+  - U
+  - INTU
   etfs:
   - SPY
   - QQQ
@@ -153,7 +156,7 @@ portfolio_allocation:
   total_capital_usd: 300000.0
   stock_sleeve_cap_usd: 100000.0
   etf_sleeve_capital_usd: 200000.0
-  active_regime: bull
+  active_regime: bear
   regimes:
     bull:
       defensive_target_pct: 0.5

@@ -226,7 +226,7 @@ def test_us_market_temperature_10y_detrended():
     assert bear_res["us_market_temp"] < 35.0
     assert bear_res["erp_temp"] >= 70.0  # ERP <= 0 must be in expensive zone
     assert "恐慌但估值偏贵" in bear_res["status_label"]
-    assert bear_res["spy_pe_source"] == "yfinance 实时"
+    assert bear_res["spy_pe_source"] == "yfinance ETF口径"
     assert bear_res["backtest_note"]
     tnx_bar = [b for b in bear_res["bars"] if b["label"] == "美10年期国债"][0]
     assert tnx_bar["tone"] == "yield_info"
@@ -235,3 +235,55 @@ def test_us_market_temperature_10y_detrended():
     cheap_fear = compute_us_market_temperature(crash_spy, crash_qqq, high_vix, tnx, tlt, spy_pe=12.0)
     assert cheap_fear["erp_temp"] < 40.0
     assert "便宜 + 恐慌" in cheap_fear["status_label"]
+
+
+def test_etf_strategy_modes_abc_and_thermometer_guidance(tmp_path):
+    from app.core.etf_sleeve import EtfSleeveManager
+    from app.schemas.models import PortfolioAllocationConfig
+    from app.storage.database import StorageDB
+
+    db = StorageDB(tmp_path / "abc_test.db")
+    mgr = EtfSleeveManager(db)
+    alloc = PortfolioAllocationConfig(active_regime="bear")
+
+    # 1. Cheap + Fear golden zone: Strategy A locks at bear 15%, Strategy B lifts to 60%, Strategy C lifts to 95%
+    mt_golden = {
+        "us_market_temp": 18.0,
+        "erp_temp": 25.0,
+        "erp_pct": 2.5,
+        "tnx_val": 2.8,
+        "tnx_ma200": 3.2,
+        "rate_hike_trend": False,
+    }
+    rules_a, guid_a = mgr.resolve_strategy_rules_and_guidance("strategy_a", alloc, mt_golden)
+    rules_b, guid_b = mgr.resolve_strategy_rules_and_guidance("strategy_b", alloc, mt_golden)
+    rules_c, guid_c = mgr.resolve_strategy_rules_and_guidance("strategy_c", alloc, mt_golden)
+
+    assert rules_a["max_equity_pct"] == 0.15
+    assert rules_b["max_equity_pct"] == 0.60
+    assert rules_c["max_equity_pct"] == 0.95
+    assert guid_b["recommended_mode"] == "strategy_b"
+    assert "黄金击球区" in guid_b["mode_specific_tip"]
+
+    # 2. Expensive + Hot + Rate-Hike trend: Strategy C trims to 45% and activates SGOV short-bond switch
+    mt_hot_hike = {
+        "us_market_temp": 78.0,
+        "erp_temp": 76.0,
+        "erp_pct": -0.05,
+        "tnx_val": 4.85,
+        "tnx_ma200": 4.50,
+        "rate_hike_trend": True,
+    }
+    plan = mgr.load_plan(spy_price=695.0)
+    plan["strategy_mode"] = "strategy_c"
+    mgr.save_plan(plan)
+
+    status_c = mgr.get_status(alloc, price_lookup={"SPY": 695.0, "SGOV": 100.0}, market_temperature=mt_hot_hike)
+    assert status_c["regime_rules"]["max_equity_pct"] == 0.45
+    assert status_c["strategy_guidance"]["rate_hike_short_bond_active"] is True
+
+    _, suggestions = mgr.build_plan_and_daily_review(status_c, {"SPY": 695.0, "SGOV": 100.0, "IEF": 92.0, "VOO": 640.0})
+    def_sugs = [s for s in suggestions if s["bucket"] == "defensive"]
+    assert len(def_sugs) > 0
+    assert all(s["symbol"] == "SGOV" for s in def_sugs)
+

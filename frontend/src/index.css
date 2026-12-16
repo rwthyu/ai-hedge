@@ -360,3 +360,41 @@ th {
   margin-bottom: 16px;
   font-size: 13px;
 }
+
+/* Standalone GitHub Pages ETF Dashboard & Mobile Responsiveness */
+.standalone-etf-shell {
+  max-width: 1280px;
+  margin: 0 auto;
+  padding: 20px 18px 40px;
+  min-height: 100vh;
+}
+
+@media (max-width: 900px) {
+  .grid-2,
+  .grid-3,
+  .grid-4 {
+    grid-template-columns: 1fr !important;
+  }
+  .form-grid {
+    grid-template-columns: 1fr !important;
+  }
+  .standalone-etf-shell {
+    padding: 12px 10px 28px;
+  }
+  .header-bar {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 10px;
+  }
+  .header-bar h1 {
+    font-size: 18px;
+    line-height: 1.35;
+  }
+  .card {
+    padding: 14px 12px;
+  }
+  .table-wrap {
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+}

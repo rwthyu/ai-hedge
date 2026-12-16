@@ -1,0 +1,791 @@
+{
+  "snapshot_version": 1,
+  "generated_at_utc": "2026-12-16 20:41 UTC",
+  "generated_at_cn": "2026-12-17 04:41 北京时间",
+  "as_of_date": "2026-12-16",
+  "default_regime": "bear",
+  "default_strategy_mode": "strategy_b",
+  "total_capital_usd": 300000.0,
+  "stock_sleeve_cap_usd": 100000.0,
+  "etf_sleeve_capital_usd": 200000.0,
+  "all_regimes": {
+    "bull": {
+      "defensive_target_pct": 0.5,
+      "max_equity_pct": 0.4,
+      "min_cash_pct": 0.1,
+      "stock_sleeve_max_exposure_hint": 0.7
+    },
+    "neutral": {
+      "defensive_target_pct": 0.55,
+      "max_equity_pct": 0.25,
+      "min_cash_pct": 0.2,
+      "stock_sleeve_max_exposure_hint": 0.5
+    },
+    "bear": {
+      "defensive_target_pct": 0.6,
+      "max_equity_pct": 0.15,
+      "min_cash_pct": 0.25,
+      "stock_sleeve_max_exposure_hint": 0.35
+    }
+  },
+  "market_temperature": {
+    "window_years": 10,
+    "us_market_temp": 20.4,
+    "erp_temp": 77.6,
+    "erp_pct": -0.13,
+    "earnings_yield_pct": 4.76,
+    "spy_pe_used": 21.0,
+    "spy_pe_source": "yfinance ETF口径",
+    "tnx_val": 4.89,
+    "tnx_ma200": 4.68,
+    "rate_hike_trend": true,
+    "status_label": "恐慌但估值偏贵 · 仅轻仓试探，防守美债为主",
+    "status_tone": "cool",
+    "action_hint": "近期跌出恐慌但股债性价比仍偏贵：保留 50%~60% 防守债/金底仓，仅用小仓位倒金字塔试探，避免重仓抄底。",
+    "backtest_note": "历史实证提示：情绪<30°C 短期反弹强但胜率最低(64%)，须倒金字塔分批；≥72°C 未来3月收益偏弱，宜停止追高。",
+    "bars": [
+      {
+        "label": "标普500温度",
+        "value_text": "26.1°C (MA200偏离10年分位 7%)",
+        "pct": 26.1,
+        "tone": "heat"
+      },
+      {
+        "label": "纳指100温度",
+        "value_text": "24.4°C (MA200偏离10年分位 8%)",
+        "pct": 24.4,
+        "tone": "heat"
+      },
+      {
+        "label": "股债利差温度",
+        "value_text": "77.6°C (ERP -0.13% · 绝对标尺)",
+        "pct": 77.6,
+        "tone": "heat"
+      },
+      {
+        "label": "VIX 恐慌指数",
+        "value_text": "24.10 (10年恐慌分位 83% · 折合情绪 17°C)",
+        "pct": 82.6,
+        "tone": "fear_info"
+      },
+      {
+        "label": "美10年期国债",
+        "value_text": "4.89% (10年分位 97% · 高息区间)",
+        "pct": 97.4,
+        "tone": "yield_info"
+      },
+      {
+        "label": "长债价格位置(TLT)",
+        "value_text": "$81.57 (10年价位 12% · MA200 -0.4%)",
+        "pct": 12.1,
+        "tone": "yield_info"
+      }
+    ]
+  },
+  "market_diagnostic": {
+    "suggested_regime": "bear",
+    "spy_close": 692.52,
+    "spy_ma50": 744.02,
+    "spy_ma200": 733.45,
+    "reason": "SPY ($692.52) 跌破长期牛熊线 MA200 ($733.45)，建议切换至熊市保守配比"
+  },
+  "strategy_matrix": {
+    "strategy_a": {
+      "bull": {
+        "regime_rules": {
+          "defensive_target_pct": 0.5,
+          "max_equity_pct": 0.4,
+          "min_cash_pct": 0.1,
+          "stock_sleeve_max_exposure_hint": 0.7
+        },
+        "strategy_guidance": {
+          "active_mode": "strategy_a",
+          "active_meta": {
+            "id": "strategy_a",
+            "code": "A",
+            "name": "策略 A · 默认保守压舱石版",
+            "short_name": "策略 A（保守压舱石）",
+            "color": "#0284c7",
+            "subtitle": "严格顺势上限（牛 40% / 震荡 25% / 熊 15%）+ ±5% 再平衡",
+            "backtest_20y": "20年年化 5.29% (+180%) · 最大回撤 -17.42% · 夏普 0.72 · 18/20年正收益",
+            "fit_scene": "适合同时满负荷运行 $100k 个股波段仓、追求极致低波动的后方防守底仓"
+          },
+          "recommended_mode": "strategy_b",
+          "recommended_reason": "检测到您启用了双仓隔离（股票波段仓配额 $100,000）：推荐【策略 B】，平时维持 40% 压舱石，低温恐慌时不机械割肉，20 年 19 年正收益。",
+          "modes": [
+            {
+              "id": "strategy_a",
+              "code": "A",
+              "name": "策略 A · 默认保守压舱石版",
+              "short_name": "策略 A（保守压舱石）",
+              "color": "#0284c7",
+              "subtitle": "严格顺势上限（牛 40% / 震荡 25% / 熊 15%）+ ±5% 再平衡",
+              "backtest_20y": "20年年化 5.29% (+180%) · 最大回撤 -17.42% · 夏普 0.72 · 18/20年正收益",
+              "fit_scene": "适合同时满负荷运行 $100k 个股波段仓、追求极致低波动的后方防守底仓"
+            },
+            {
+              "id": "strategy_b",
+              "code": "B",
+              "name": "策略 B · 双温度计倒金字塔逆向版",
+              "short_name": "策略 B（双仓稳健逆向）",
+              "color": "#10b981",
+              "subtitle": "平时守 40% 压舱石 · 恐慌低温区(<35°C)豁免底部割肉并逆向提额至 50%~60%",
+              "backtest_20y": "20年年化 6.83% (+275%) · 最大回撤 -18.19% · 卡玛 0.38 · 19/20年正收益",
+              "fit_scene": "双仓并行首选：回撤几乎不变，解决破 MA200 锁死抄底空间冲突，20年多赚 +94%"
+            },
+            {
+              "id": "strategy_c",
+              "code": "C",
+              "name": "策略 C · 双温度计进取版（跑赢标普）",
+              "short_name": "策略 C（单仓进取跑赢SPY）",
+              "color": "#f59e0b",
+              "subtitle": "常态 75% 权益 · 黄金区加至 95% / 过热偏贵减至 45% + 加息期自动切超短债",
+              "backtest_20y": "20年年化 10.51% (+638% 击败SPY) · 最大回撤 -28.19% (标普一半) · 卡玛 0.37",
+              "fit_scene": "单仓主力首选：无重仓个股波段时，以 ~70% 平均仓位正面跑赢 100% 买入持有标普"
+            }
+          ],
+          "rule_adjustment_note": "策略 A 严格执行 BULL 周期上限（权益 ≤ 40%）",
+          "mode_specific_tip": "当前「情绪恐慌 (20.4°C) × 股债偏贵 (77.6°C, ERP -0.13%)」形成剪刀差：无风险美债票息吸引力仍高。策略 B（上限 35%）与策略 C（收敛至 45%~60%）均已限制重仓抄底并激活单档 50% 轻仓试探。",
+          "pyramid_spacing_tip": "倒金字塔提示：当前高息/估值偏贵，建议下方选用「加息/深熊宽间距 (-5%/-10%/-18%/-25%)」配合 50% 轻仓缩放。",
+          "bond_duration_tip": "债券久期提示：美 10Y 国债 4.89% 位于年线 (4.68%) 上方高息上行通道，防 2022 式股债双杀，防守仓建议优先选超短债 SGOV / SHY。",
+          "rate_hike_short_bond_active": false
+        }
+      },
+      "neutral": {
+        "regime_rules": {
+          "defensive_target_pct": 0.55,
+          "max_equity_pct": 0.25,
+          "min_cash_pct": 0.2,
+          "stock_sleeve_max_exposure_hint": 0.5
+        },
+        "strategy_guidance": {
+          "active_mode": "strategy_a",
+          "active_meta": {
+            "id": "strategy_a",
+            "code": "A",
+            "name": "策略 A · 默认保守压舱石版",
+            "short_name": "策略 A（保守压舱石）",
+            "color": "#0284c7",
+            "subtitle": "严格顺势上限（牛 40% / 震荡 25% / 熊 15%）+ ±5% 再平衡",
+            "backtest_20y": "20年年化 5.29% (+180%) · 最大回撤 -17.42% · 夏普 0.72 · 18/20年正收益",
+            "fit_scene": "适合同时满负荷运行 $100k 个股波段仓、追求极致低波动的后方防守底仓"
+          },
+          "recommended_mode": "strategy_b",
+          "recommended_reason": "检测到您启用了双仓隔离（股票波段仓配额 $100,000）：推荐【策略 B】，平时维持 40% 压舱石，低温恐慌时不机械割肉，20 年 19 年正收益。",
+          "modes": [
+            {
+              "id": "strategy_a",
+              "code": "A",
+              "name": "策略 A · 默认保守压舱石版",
+              "short_name": "策略 A（保守压舱石）",
+              "color": "#0284c7",
+              "subtitle": "严格顺势上限（牛 40% / 震荡 25% / 熊 15%）+ ±5% 再平衡",
+              "backtest_20y": "20年年化 5.29% (+180%) · 最大回撤 -17.42% · 夏普 0.72 · 18/20年正收益",
+              "fit_scene": "适合同时满负荷运行 $100k 个股波段仓、追求极致低波动的后方防守底仓"
+            },
+            {
+              "id": "strategy_b",
+              "code": "B",
+              "name": "策略 B · 双温度计倒金字塔逆向版",
+              "short_name": "策略 B（双仓稳健逆向）",
+              "color": "#10b981",
+              "subtitle": "平时守 40% 压舱石 · 恐慌低温区(<35°C)豁免底部割肉并逆向提额至 50%~60%",
+              "backtest_20y": "20年年化 6.83% (+275%) · 最大回撤 -18.19% · 卡玛 0.38 · 19/20年正收益",
+              "fit_scene": "双仓并行首选：回撤几乎不变，解决破 MA200 锁死抄底空间冲突，20年多赚 +94%"
+            },
+            {
+              "id": "strategy_c",
+              "code": "C",
+              "name": "策略 C · 双温度计进取版（跑赢标普）",
+              "short_name": "策略 C（单仓进取跑赢SPY）",
+              "color": "#f59e0b",
+              "subtitle": "常态 75% 权益 · 黄金区加至 95% / 过热偏贵减至 45% + 加息期自动切超短债",
+              "backtest_20y": "20年年化 10.51% (+638% 击败SPY) · 最大回撤 -28.19% (标普一半) · 卡玛 0.37",
+              "fit_scene": "单仓主力首选：无重仓个股波段时，以 ~70% 平均仓位正面跑赢 100% 买入持有标普"
+            }
+          ],
+          "rule_adjustment_note": "策略 A 严格执行 NEUTRAL 周期上限（权益 ≤ 25%）",
+          "mode_specific_tip": "当前「情绪恐慌 (20.4°C) × 股债偏贵 (77.6°C, ERP -0.13%)」形成剪刀差：无风险美债票息吸引力仍高。策略 B（上限 35%）与策略 C（收敛至 45%~60%）均已限制重仓抄底并激活单档 50% 轻仓试探。",
+          "pyramid_spacing_tip": "倒金字塔提示：当前高息/估值偏贵，建议下方选用「加息/深熊宽间距 (-5%/-10%/-18%/-25%)」配合 50% 轻仓缩放。",
+          "bond_duration_tip": "债券久期提示：美 10Y 国债 4.89% 位于年线 (4.68%) 上方高息上行通道，防 2022 式股债双杀，防守仓建议优先选超短债 SGOV / SHY。",
+          "rate_hike_short_bond_active": false
+        }
+      },
+      "bear": {
+        "regime_rules": {
+          "defensive_target_pct": 0.6,
+          "max_equity_pct": 0.15,
+          "min_cash_pct": 0.25,
+          "stock_sleeve_max_exposure_hint": 0.35
+        },
+        "strategy_guidance": {
+          "active_mode": "strategy_a",
+          "active_meta": {
+            "id": "strategy_a",
+            "code": "A",
+            "name": "策略 A · 默认保守压舱石版",
+            "short_name": "策略 A（保守压舱石）",
+            "color": "#0284c7",
+            "subtitle": "严格顺势上限（牛 40% / 震荡 25% / 熊 15%）+ ±5% 再平衡",
+            "backtest_20y": "20年年化 5.29% (+180%) · 最大回撤 -17.42% · 夏普 0.72 · 18/20年正收益",
+            "fit_scene": "适合同时满负荷运行 $100k 个股波段仓、追求极致低波动的后方防守底仓"
+          },
+          "recommended_mode": "strategy_b",
+          "recommended_reason": "检测到您启用了双仓隔离（股票波段仓配额 $100,000）：推荐【策略 B】，平时维持 40% 压舱石，低温恐慌时不机械割肉，20 年 19 年正收益。",
+          "modes": [
+            {
+              "id": "strategy_a",
+              "code": "A",
+              "name": "策略 A · 默认保守压舱石版",
+              "short_name": "策略 A（保守压舱石）",
+              "color": "#0284c7",
+              "subtitle": "严格顺势上限（牛 40% / 震荡 25% / 熊 15%）+ ±5% 再平衡",
+              "backtest_20y": "20年年化 5.29% (+180%) · 最大回撤 -17.42% · 夏普 0.72 · 18/20年正收益",
+              "fit_scene": "适合同时满负荷运行 $100k 个股波段仓、追求极致低波动的后方防守底仓"
+            },
+            {
+              "id": "strategy_b",
+              "code": "B",
+              "name": "策略 B · 双温度计倒金字塔逆向版",
+              "short_name": "策略 B（双仓稳健逆向）",
+              "color": "#10b981",
+              "subtitle": "平时守 40% 压舱石 · 恐慌低温区(<35°C)豁免底部割肉并逆向提额至 50%~60%",
+              "backtest_20y": "20年年化 6.83% (+275%) · 最大回撤 -18.19% · 卡玛 0.38 · 19/20年正收益",
+              "fit_scene": "双仓并行首选：回撤几乎不变，解决破 MA200 锁死抄底空间冲突，20年多赚 +94%"
+            },
+            {
+              "id": "strategy_c",
+              "code": "C",
+              "name": "策略 C · 双温度计进取版（跑赢标普）",
+              "short_name": "策略 C（单仓进取跑赢SPY）",
+              "color": "#f59e0b",
+              "subtitle": "常态 75% 权益 · 黄金区加至 95% / 过热偏贵减至 45% + 加息期自动切超短债",
+              "backtest_20y": "20年年化 10.51% (+638% 击败SPY) · 最大回撤 -28.19% (标普一半) · 卡玛 0.37",
+              "fit_scene": "单仓主力首选：无重仓个股波段时，以 ~70% 平均仓位正面跑赢 100% 买入持有标普"
+            }
+          ],
+          "rule_adjustment_note": "策略 A 严格执行 BEAR 周期上限（权益 ≤ 15%）",
+          "mode_specific_tip": "当前「情绪恐慌 (20.4°C) × 股债偏贵 (77.6°C, ERP -0.13%)」形成剪刀差：无风险美债票息吸引力仍高。策略 B（上限 35%）与策略 C（收敛至 45%~60%）均已限制重仓抄底并激活单档 50% 轻仓试探。",
+          "pyramid_spacing_tip": "倒金字塔提示：当前高息/估值偏贵，建议下方选用「加息/深熊宽间距 (-5%/-10%/-18%/-25%)」配合 50% 轻仓缩放。",
+          "bond_duration_tip": "债券久期提示：美 10Y 国债 4.89% 位于年线 (4.68%) 上方高息上行通道，防 2022 式股债双杀，防守仓建议优先选超短债 SGOV / SHY。",
+          "rate_hike_short_bond_active": false
+        }
+      }
+    },
+    "strategy_b": {
+      "bull": {
+        "regime_rules": {
+          "defensive_target_pct": 0.5,
+          "max_equity_pct": 0.35,
+          "min_cash_pct": 0.15,
+          "stock_sleeve_max_exposure_hint": 0.7
+        },
+        "strategy_guidance": {
+          "active_mode": "strategy_b",
+          "active_meta": {
+            "id": "strategy_b",
+            "code": "B",
+            "name": "策略 B · 双温度计倒金字塔逆向版",
+            "short_name": "策略 B（双仓稳健逆向）",
+            "color": "#10b981",
+            "subtitle": "平时守 40% 压舱石 · 恐慌低温区(<35°C)豁免底部割肉并逆向提额至 50%~60%",
+            "backtest_20y": "20年年化 6.83% (+275%) · 最大回撤 -18.19% · 卡玛 0.38 · 19/20年正收益",
+            "fit_scene": "双仓并行首选：回撤几乎不变，解决破 MA200 锁死抄底空间冲突，20年多赚 +94%"
+          },
+          "recommended_mode": "strategy_b",
+          "recommended_reason": "检测到您启用了双仓隔离（股票波段仓配额 $100,000）：推荐【策略 B】，平时维持 40% 压舱石，低温恐慌时不机械割肉，20 年 19 年正收益。",
+          "modes": [
+            {
+              "id": "strategy_a",
+              "code": "A",
+              "name": "策略 A · 默认保守压舱石版",
+              "short_name": "策略 A（保守压舱石）",
+              "color": "#0284c7",
+              "subtitle": "严格顺势上限（牛 40% / 震荡 25% / 熊 15%）+ ±5% 再平衡",
+              "backtest_20y": "20年年化 5.29% (+180%) · 最大回撤 -17.42% · 夏普 0.72 · 18/20年正收益",
+              "fit_scene": "适合同时满负荷运行 $100k 个股波段仓、追求极致低波动的后方防守底仓"
+            },
+            {
+              "id": "strategy_b",
+              "code": "B",
+              "name": "策略 B · 双温度计倒金字塔逆向版",
+              "short_name": "策略 B（双仓稳健逆向）",
+              "color": "#10b981",
+              "subtitle": "平时守 40% 压舱石 · 恐慌低温区(<35°C)豁免底部割肉并逆向提额至 50%~60%",
+              "backtest_20y": "20年年化 6.83% (+275%) · 最大回撤 -18.19% · 卡玛 0.38 · 19/20年正收益",
+              "fit_scene": "双仓并行首选：回撤几乎不变，解决破 MA200 锁死抄底空间冲突，20年多赚 +94%"
+            },
+            {
+              "id": "strategy_c",
+              "code": "C",
+              "name": "策略 C · 双温度计进取版（跑赢标普）",
+              "short_name": "策略 C（单仓进取跑赢SPY）",
+              "color": "#f59e0b",
+              "subtitle": "常态 75% 权益 · 黄金区加至 95% / 过热偏贵减至 45% + 加息期自动切超短债",
+              "backtest_20y": "20年年化 10.51% (+638% 击败SPY) · 最大回撤 -28.19% (标普一半) · 卡玛 0.37",
+              "fit_scene": "单仓主力首选：无重仓个股波段时，以 ~70% 平均仓位正面跑赢 100% 买入持有标普"
+            }
+          ],
+          "rule_adjustment_note": "策略 B 联动温度计：恐慌但估值偏贵 (20.4°C / 77.6°C)，豁免熊市 15% 割肉，保留 35% 轻仓试探上限",
+          "mode_specific_tip": "当前「情绪恐慌 (20.4°C) × 股债偏贵 (77.6°C, ERP -0.13%)」形成剪刀差：无风险美债票息吸引力仍高。策略 B（上限 35%）与策略 C（收敛至 45%~60%）均已限制重仓抄底并激活单档 50% 轻仓试探。",
+          "pyramid_spacing_tip": "倒金字塔提示：当前高息/估值偏贵，建议下方选用「加息/深熊宽间距 (-5%/-10%/-18%/-25%)」配合 50% 轻仓缩放。",
+          "bond_duration_tip": "债券久期提示：美 10Y 国债 4.89% 位于年线 (4.68%) 上方高息上行通道，防 2022 式股债双杀，防守仓建议优先选超短债 SGOV / SHY。",
+          "rate_hike_short_bond_active": false
+        }
+      },
+      "neutral": {
+        "regime_rules": {
+          "defensive_target_pct": 0.5,
+          "max_equity_pct": 0.35,
+          "min_cash_pct": 0.15,
+          "stock_sleeve_max_exposure_hint": 0.5
+        },
+        "strategy_guidance": {
+          "active_mode": "strategy_b",
+          "active_meta": {
+            "id": "strategy_b",
+            "code": "B",
+            "name": "策略 B · 双温度计倒金字塔逆向版",
+            "short_name": "策略 B（双仓稳健逆向）",
+            "color": "#10b981",
+            "subtitle": "平时守 40% 压舱石 · 恐慌低温区(<35°C)豁免底部割肉并逆向提额至 50%~60%",
+            "backtest_20y": "20年年化 6.83% (+275%) · 最大回撤 -18.19% · 卡玛 0.38 · 19/20年正收益",
+            "fit_scene": "双仓并行首选：回撤几乎不变，解决破 MA200 锁死抄底空间冲突，20年多赚 +94%"
+          },
+          "recommended_mode": "strategy_b",
+          "recommended_reason": "检测到您启用了双仓隔离（股票波段仓配额 $100,000）：推荐【策略 B】，平时维持 40% 压舱石，低温恐慌时不机械割肉，20 年 19 年正收益。",
+          "modes": [
+            {
+              "id": "strategy_a",
+              "code": "A",
+              "name": "策略 A · 默认保守压舱石版",
+              "short_name": "策略 A（保守压舱石）",
+              "color": "#0284c7",
+              "subtitle": "严格顺势上限（牛 40% / 震荡 25% / 熊 15%）+ ±5% 再平衡",
+              "backtest_20y": "20年年化 5.29% (+180%) · 最大回撤 -17.42% · 夏普 0.72 · 18/20年正收益",
+              "fit_scene": "适合同时满负荷运行 $100k 个股波段仓、追求极致低波动的后方防守底仓"
+            },
+            {
+              "id": "strategy_b",
+              "code": "B",
+              "name": "策略 B · 双温度计倒金字塔逆向版",
+              "short_name": "策略 B（双仓稳健逆向）",
+              "color": "#10b981",
+              "subtitle": "平时守 40% 压舱石 · 恐慌低温区(<35°C)豁免底部割肉并逆向提额至 50%~60%",
+              "backtest_20y": "20年年化 6.83% (+275%) · 最大回撤 -18.19% · 卡玛 0.38 · 19/20年正收益",
+              "fit_scene": "双仓并行首选：回撤几乎不变，解决破 MA200 锁死抄底空间冲突，20年多赚 +94%"
+            },
+            {
+              "id": "strategy_c",
+              "code": "C",
+              "name": "策略 C · 双温度计进取版（跑赢标普）",
+              "short_name": "策略 C（单仓进取跑赢SPY）",
+              "color": "#f59e0b",
+              "subtitle": "常态 75% 权益 · 黄金区加至 95% / 过热偏贵减至 45% + 加息期自动切超短债",
+              "backtest_20y": "20年年化 10.51% (+638% 击败SPY) · 最大回撤 -28.19% (标普一半) · 卡玛 0.37",
+              "fit_scene": "单仓主力首选：无重仓个股波段时，以 ~70% 平均仓位正面跑赢 100% 买入持有标普"
+            }
+          ],
+          "rule_adjustment_note": "策略 B 联动温度计：恐慌但估值偏贵 (20.4°C / 77.6°C)，豁免熊市 15% 割肉，保留 35% 轻仓试探上限",
+          "mode_specific_tip": "当前「情绪恐慌 (20.4°C) × 股债偏贵 (77.6°C, ERP -0.13%)」形成剪刀差：无风险美债票息吸引力仍高。策略 B（上限 35%）与策略 C（收敛至 45%~60%）均已限制重仓抄底并激活单档 50% 轻仓试探。",
+          "pyramid_spacing_tip": "倒金字塔提示：当前高息/估值偏贵，建议下方选用「加息/深熊宽间距 (-5%/-10%/-18%/-25%)」配合 50% 轻仓缩放。",
+          "bond_duration_tip": "债券久期提示：美 10Y 国债 4.89% 位于年线 (4.68%) 上方高息上行通道，防 2022 式股债双杀，防守仓建议优先选超短债 SGOV / SHY。",
+          "rate_hike_short_bond_active": false
+        }
+      },
+      "bear": {
+        "regime_rules": {
+          "defensive_target_pct": 0.5,
+          "max_equity_pct": 0.35,
+          "min_cash_pct": 0.15,
+          "stock_sleeve_max_exposure_hint": 0.35
+        },
+        "strategy_guidance": {
+          "active_mode": "strategy_b",
+          "active_meta": {
+            "id": "strategy_b",
+            "code": "B",
+            "name": "策略 B · 双温度计倒金字塔逆向版",
+            "short_name": "策略 B（双仓稳健逆向）",
+            "color": "#10b981",
+            "subtitle": "平时守 40% 压舱石 · 恐慌低温区(<35°C)豁免底部割肉并逆向提额至 50%~60%",
+            "backtest_20y": "20年年化 6.83% (+275%) · 最大回撤 -18.19% · 卡玛 0.38 · 19/20年正收益",
+            "fit_scene": "双仓并行首选：回撤几乎不变，解决破 MA200 锁死抄底空间冲突，20年多赚 +94%"
+          },
+          "recommended_mode": "strategy_b",
+          "recommended_reason": "检测到您启用了双仓隔离（股票波段仓配额 $100,000）：推荐【策略 B】，平时维持 40% 压舱石，低温恐慌时不机械割肉，20 年 19 年正收益。",
+          "modes": [
+            {
+              "id": "strategy_a",
+              "code": "A",
+              "name": "策略 A · 默认保守压舱石版",
+              "short_name": "策略 A（保守压舱石）",
+              "color": "#0284c7",
+              "subtitle": "严格顺势上限（牛 40% / 震荡 25% / 熊 15%）+ ±5% 再平衡",
+              "backtest_20y": "20年年化 5.29% (+180%) · 最大回撤 -17.42% · 夏普 0.72 · 18/20年正收益",
+              "fit_scene": "适合同时满负荷运行 $100k 个股波段仓、追求极致低波动的后方防守底仓"
+            },
+            {
+              "id": "strategy_b",
+              "code": "B",
+              "name": "策略 B · 双温度计倒金字塔逆向版",
+              "short_name": "策略 B（双仓稳健逆向）",
+              "color": "#10b981",
+              "subtitle": "平时守 40% 压舱石 · 恐慌低温区(<35°C)豁免底部割肉并逆向提额至 50%~60%",
+              "backtest_20y": "20年年化 6.83% (+275%) · 最大回撤 -18.19% · 卡玛 0.38 · 19/20年正收益",
+              "fit_scene": "双仓并行首选：回撤几乎不变，解决破 MA200 锁死抄底空间冲突，20年多赚 +94%"
+            },
+            {
+              "id": "strategy_c",
+              "code": "C",
+              "name": "策略 C · 双温度计进取版（跑赢标普）",
+              "short_name": "策略 C（单仓进取跑赢SPY）",
+              "color": "#f59e0b",
+              "subtitle": "常态 75% 权益 · 黄金区加至 95% / 过热偏贵减至 45% + 加息期自动切超短债",
+              "backtest_20y": "20年年化 10.51% (+638% 击败SPY) · 最大回撤 -28.19% (标普一半) · 卡玛 0.37",
+              "fit_scene": "单仓主力首选：无重仓个股波段时，以 ~70% 平均仓位正面跑赢 100% 买入持有标普"
+            }
+          ],
+          "rule_adjustment_note": "策略 B 联动温度计：恐慌但估值偏贵 (20.4°C / 77.6°C)，豁免熊市 15% 割肉，保留 35% 轻仓试探上限",
+          "mode_specific_tip": "当前「情绪恐慌 (20.4°C) × 股债偏贵 (77.6°C, ERP -0.13%)」形成剪刀差：无风险美债票息吸引力仍高。策略 B（上限 35%）与策略 C（收敛至 45%~60%）均已限制重仓抄底并激活单档 50% 轻仓试探。",
+          "pyramid_spacing_tip": "倒金字塔提示：当前高息/估值偏贵，建议下方选用「加息/深熊宽间距 (-5%/-10%/-18%/-25%)」配合 50% 轻仓缩放。",
+          "bond_duration_tip": "债券久期提示：美 10Y 国债 4.89% 位于年线 (4.68%) 上方高息上行通道，防 2022 式股债双杀，防守仓建议优先选超短债 SGOV / SHY。",
+          "rate_hike_short_bond_active": false
+        }
+      }
+    },
+    "strategy_c": {
+      "bull": {
+        "regime_rules": {
+          "defensive_target_pct": 0.2,
+          "max_equity_pct": 0.75,
+          "min_cash_pct": 0.05,
+          "stock_sleeve_max_exposure_hint": 0.7
+        },
+        "strategy_guidance": {
+          "active_mode": "strategy_c",
+          "active_meta": {
+            "id": "strategy_c",
+            "code": "C",
+            "name": "策略 C · 双温度计进取版（跑赢标普）",
+            "short_name": "策略 C（单仓进取跑赢SPY）",
+            "color": "#f59e0b",
+            "subtitle": "常态 75% 权益 · 黄金区加至 95% / 过热偏贵减至 45% + 加息期自动切超短债",
+            "backtest_20y": "20年年化 10.51% (+638% 击败SPY) · 最大回撤 -28.19% (标普一半) · 卡玛 0.37",
+            "fit_scene": "单仓主力首选：无重仓个股波段时，以 ~70% 平均仓位正面跑赢 100% 买入持有标普"
+          },
+          "recommended_mode": "strategy_b",
+          "recommended_reason": "检测到您启用了双仓隔离（股票波段仓配额 $100,000）：推荐【策略 B】，平时维持 40% 压舱石，低温恐慌时不机械割肉，20 年 19 年正收益。",
+          "modes": [
+            {
+              "id": "strategy_a",
+              "code": "A",
+              "name": "策略 A · 默认保守压舱石版",
+              "short_name": "策略 A（保守压舱石）",
+              "color": "#0284c7",
+              "subtitle": "严格顺势上限（牛 40% / 震荡 25% / 熊 15%）+ ±5% 再平衡",
+              "backtest_20y": "20年年化 5.29% (+180%) · 最大回撤 -17.42% · 夏普 0.72 · 18/20年正收益",
+              "fit_scene": "适合同时满负荷运行 $100k 个股波段仓、追求极致低波动的后方防守底仓"
+            },
+            {
+              "id": "strategy_b",
+              "code": "B",
+              "name": "策略 B · 双温度计倒金字塔逆向版",
+              "short_name": "策略 B（双仓稳健逆向）",
+              "color": "#10b981",
+              "subtitle": "平时守 40% 压舱石 · 恐慌低温区(<35°C)豁免底部割肉并逆向提额至 50%~60%",
+              "backtest_20y": "20年年化 6.83% (+275%) · 最大回撤 -18.19% · 卡玛 0.38 · 19/20年正收益",
+              "fit_scene": "双仓并行首选：回撤几乎不变，解决破 MA200 锁死抄底空间冲突，20年多赚 +94%"
+            },
+            {
+              "id": "strategy_c",
+              "code": "C",
+              "name": "策略 C · 双温度计进取版（跑赢标普）",
+              "short_name": "策略 C（单仓进取跑赢SPY）",
+              "color": "#f59e0b",
+              "subtitle": "常态 75% 权益 · 黄金区加至 95% / 过热偏贵减至 45% + 加息期自动切超短债",
+              "backtest_20y": "20年年化 10.51% (+638% 击败SPY) · 最大回撤 -28.19% (标普一半) · 卡玛 0.37",
+              "fit_scene": "单仓主力首选：无重仓个股波段时，以 ~70% 平均仓位正面跑赢 100% 买入持有标普"
+            }
+          ],
+          "rule_adjustment_note": "策略 C 常态进取巡航：权益上限 75% · 防守债 20% · 现金 5%",
+          "mode_specific_tip": "当前「情绪恐慌 (20.4°C) × 股债偏贵 (77.6°C, ERP -0.13%)」形成剪刀差：无风险美债票息吸引力仍高。策略 B（上限 35%）与策略 C（收敛至 45%~60%）均已限制重仓抄底并激活单档 50% 轻仓试探。",
+          "pyramid_spacing_tip": "倒金字塔提示：当前高息/估值偏贵，建议下方选用「加息/深熊宽间距 (-5%/-10%/-18%/-25%)」配合 50% 轻仓缩放。",
+          "bond_duration_tip": "债券久期提示：美 10Y 国债 4.89% 位于年线 (4.68%) 上方高息上行通道，防 2022 式股债双杀，防守仓建议优先选超短债 SGOV / SHY（策略 C 已自动将防守补仓/定投切换为 SGOV）。",
+          "rate_hike_short_bond_active": true
+        }
+      },
+      "neutral": {
+        "regime_rules": {
+          "defensive_target_pct": 0.2,
+          "max_equity_pct": 0.75,
+          "min_cash_pct": 0.05,
+          "stock_sleeve_max_exposure_hint": 0.5
+        },
+        "strategy_guidance": {
+          "active_mode": "strategy_c",
+          "active_meta": {
+            "id": "strategy_c",
+            "code": "C",
+            "name": "策略 C · 双温度计进取版（跑赢标普）",
+            "short_name": "策略 C（单仓进取跑赢SPY）",
+            "color": "#f59e0b",
+            "subtitle": "常态 75% 权益 · 黄金区加至 95% / 过热偏贵减至 45% + 加息期自动切超短债",
+            "backtest_20y": "20年年化 10.51% (+638% 击败SPY) · 最大回撤 -28.19% (标普一半) · 卡玛 0.37",
+            "fit_scene": "单仓主力首选：无重仓个股波段时，以 ~70% 平均仓位正面跑赢 100% 买入持有标普"
+          },
+          "recommended_mode": "strategy_b",
+          "recommended_reason": "检测到您启用了双仓隔离（股票波段仓配额 $100,000）：推荐【策略 B】，平时维持 40% 压舱石，低温恐慌时不机械割肉，20 年 19 年正收益。",
+          "modes": [
+            {
+              "id": "strategy_a",
+              "code": "A",
+              "name": "策略 A · 默认保守压舱石版",
+              "short_name": "策略 A（保守压舱石）",
+              "color": "#0284c7",
+              "subtitle": "严格顺势上限（牛 40% / 震荡 25% / 熊 15%）+ ±5% 再平衡",
+              "backtest_20y": "20年年化 5.29% (+180%) · 最大回撤 -17.42% · 夏普 0.72 · 18/20年正收益",
+              "fit_scene": "适合同时满负荷运行 $100k 个股波段仓、追求极致低波动的后方防守底仓"
+            },
+            {
+              "id": "strategy_b",
+              "code": "B",
+              "name": "策略 B · 双温度计倒金字塔逆向版",
+              "short_name": "策略 B（双仓稳健逆向）",
+              "color": "#10b981",
+              "subtitle": "平时守 40% 压舱石 · 恐慌低温区(<35°C)豁免底部割肉并逆向提额至 50%~60%",
+              "backtest_20y": "20年年化 6.83% (+275%) · 最大回撤 -18.19% · 卡玛 0.38 · 19/20年正收益",
+              "fit_scene": "双仓并行首选：回撤几乎不变，解决破 MA200 锁死抄底空间冲突，20年多赚 +94%"
+            },
+            {
+              "id": "strategy_c",
+              "code": "C",
+              "name": "策略 C · 双温度计进取版（跑赢标普）",
+              "short_name": "策略 C（单仓进取跑赢SPY）",
+              "color": "#f59e0b",
+              "subtitle": "常态 75% 权益 · 黄金区加至 95% / 过热偏贵减至 45% + 加息期自动切超短债",
+              "backtest_20y": "20年年化 10.51% (+638% 击败SPY) · 最大回撤 -28.19% (标普一半) · 卡玛 0.37",
+              "fit_scene": "单仓主力首选：无重仓个股波段时，以 ~70% 平均仓位正面跑赢 100% 买入持有标普"
+            }
+          ],
+          "rule_adjustment_note": "策略 C 常态进取巡航：权益上限 75% · 防守债 20% · 现金 5%",
+          "mode_specific_tip": "当前「情绪恐慌 (20.4°C) × 股债偏贵 (77.6°C, ERP -0.13%)」形成剪刀差：无风险美债票息吸引力仍高。策略 B（上限 35%）与策略 C（收敛至 45%~60%）均已限制重仓抄底并激活单档 50% 轻仓试探。",
+          "pyramid_spacing_tip": "倒金字塔提示：当前高息/估值偏贵，建议下方选用「加息/深熊宽间距 (-5%/-10%/-18%/-25%)」配合 50% 轻仓缩放。",
+          "bond_duration_tip": "债券久期提示：美 10Y 国债 4.89% 位于年线 (4.68%) 上方高息上行通道，防 2022 式股债双杀，防守仓建议优先选超短债 SGOV / SHY（策略 C 已自动将防守补仓/定投切换为 SGOV）。",
+          "rate_hike_short_bond_active": true
+        }
+      },
+      "bear": {
+        "regime_rules": {
+          "defensive_target_pct": 0.4,
+          "max_equity_pct": 0.45,
+          "min_cash_pct": 0.15,
+          "stock_sleeve_max_exposure_hint": 0.35
+        },
+        "strategy_guidance": {
+          "active_mode": "strategy_c",
+          "active_meta": {
+            "id": "strategy_c",
+            "code": "C",
+            "name": "策略 C · 双温度计进取版（跑赢标普）",
+            "short_name": "策略 C（单仓进取跑赢SPY）",
+            "color": "#f59e0b",
+            "subtitle": "常态 75% 权益 · 黄金区加至 95% / 过热偏贵减至 45% + 加息期自动切超短债",
+            "backtest_20y": "20年年化 10.51% (+638% 击败SPY) · 最大回撤 -28.19% (标普一半) · 卡玛 0.37",
+            "fit_scene": "单仓主力首选：无重仓个股波段时，以 ~70% 平均仓位正面跑赢 100% 买入持有标普"
+          },
+          "recommended_mode": "strategy_b",
+          "recommended_reason": "检测到您启用了双仓隔离（股票波段仓配额 $100,000）：推荐【策略 B】，平时维持 40% 压舱石，低温恐慌时不机械割肉，20 年 19 年正收益。",
+          "modes": [
+            {
+              "id": "strategy_a",
+              "code": "A",
+              "name": "策略 A · 默认保守压舱石版",
+              "short_name": "策略 A（保守压舱石）",
+              "color": "#0284c7",
+              "subtitle": "严格顺势上限（牛 40% / 震荡 25% / 熊 15%）+ ±5% 再平衡",
+              "backtest_20y": "20年年化 5.29% (+180%) · 最大回撤 -17.42% · 夏普 0.72 · 18/20年正收益",
+              "fit_scene": "适合同时满负荷运行 $100k 个股波段仓、追求极致低波动的后方防守底仓"
+            },
+            {
+              "id": "strategy_b",
+              "code": "B",
+              "name": "策略 B · 双温度计倒金字塔逆向版",
+              "short_name": "策略 B（双仓稳健逆向）",
+              "color": "#10b981",
+              "subtitle": "平时守 40% 压舱石 · 恐慌低温区(<35°C)豁免底部割肉并逆向提额至 50%~60%",
+              "backtest_20y": "20年年化 6.83% (+275%) · 最大回撤 -18.19% · 卡玛 0.38 · 19/20年正收益",
+              "fit_scene": "双仓并行首选：回撤几乎不变，解决破 MA200 锁死抄底空间冲突，20年多赚 +94%"
+            },
+            {
+              "id": "strategy_c",
+              "code": "C",
+              "name": "策略 C · 双温度计进取版（跑赢标普）",
+              "short_name": "策略 C（单仓进取跑赢SPY）",
+              "color": "#f59e0b",
+              "subtitle": "常态 75% 权益 · 黄金区加至 95% / 过热偏贵减至 45% + 加息期自动切超短债",
+              "backtest_20y": "20年年化 10.51% (+638% 击败SPY) · 最大回撤 -28.19% (标普一半) · 卡玛 0.37",
+              "fit_scene": "单仓主力首选：无重仓个股波段时，以 ~70% 平均仓位正面跑赢 100% 买入持有标普"
+            }
+          ],
+          "rule_adjustment_note": "策略 C 高息熊市防守 (ERP 77.6°C)：权益上限阶段性收敛至 45%，防高利率阴跌",
+          "mode_specific_tip": "当前「情绪恐慌 (20.4°C) × 股债偏贵 (77.6°C, ERP -0.13%)」形成剪刀差：无风险美债票息吸引力仍高。策略 B（上限 35%）与策略 C（收敛至 45%~60%）均已限制重仓抄底并激活单档 50% 轻仓试探。",
+          "pyramid_spacing_tip": "倒金字塔提示：当前高息/估值偏贵，建议下方选用「加息/深熊宽间距 (-5%/-10%/-18%/-25%)」配合 50% 轻仓缩放。",
+          "bond_duration_tip": "债券久期提示：美 10Y 国债 4.89% 位于年线 (4.68%) 上方高息上行通道，防 2022 式股债双杀，防守仓建议优先选超短债 SGOV / SHY（策略 C 已自动将防守补仓/定投切换为 SGOV）。",
+          "rate_hike_short_bond_active": true
+        }
+      }
+    }
+  },
+  "prices": {
+    "SPY": 692.52,
+    "QQQ": 633.0,
+    "TLT": 81.57,
+    "BND": 71.35,
+    "DIA": 480.23,
+    "GLD": 334.32,
+    "IEF": 91.82,
+    "IWM": 259.12,
+    "QQQM": 263.93,
+    "SGOV": 100.58,
+    "SHY": 81.47,
+    "SMH": 434.61,
+    "SOXX": 137.73,
+    "TIP": 104.89,
+    "VOO": 636.55,
+    "XLK": 157.08,
+    "XLP": 87.82,
+    "XLU": 42.05
+  },
+  "default_plan": {
+    "strategy_mode": "strategy_b",
+    "pyramid": {
+      "enabled": true,
+      "budget_usd": 80000.0,
+      "anchor_symbol": "SPY",
+      "anchor_price": 692.52,
+      "voo_symbol": "VOO",
+      "voo_weight": 0.65,
+      "qqq_symbol": "QQQ",
+      "qqq_weight": 0.35,
+      "tiers": [
+        {
+          "tier": 1,
+          "label": "第1档 · 现价轻仓试探",
+          "drop_pct": 0.0,
+          "weight": 0.1,
+          "executed": false
+        },
+        {
+          "tier": 2,
+          "label": "第2档 · 再跌 -5% 加仓",
+          "drop_pct": -0.05,
+          "weight": 0.2,
+          "executed": false
+        },
+        {
+          "tier": 3,
+          "label": "第3档 · 跌 -10% 恐慌重仓",
+          "drop_pct": -0.1,
+          "weight": 0.3,
+          "executed": false
+        },
+        {
+          "tier": 4,
+          "label": "第4档 · 暴跌 -15% 黄金坑",
+          "drop_pct": -0.15,
+          "weight": 0.4,
+          "executed": false
+        }
+      ]
+    },
+    "dca": {
+      "enabled": true,
+      "monthly_amount_usd": 3000.0,
+      "dca_day_of_month": 1,
+      "rebalance_band_pct": 0.05,
+      "defensive_symbol": "IEF",
+      "equity_symbol": "VOO",
+      "cash_etf_symbol": "SGOV",
+      "last_dca_month": ""
+    }
+  },
+  "catalog": {
+    "defensive": [
+      {
+        "symbol": "TLT",
+        "name": "iShares 20+ Year Treasury Bond ETF (20年期美债)"
+      },
+      {
+        "symbol": "IEF",
+        "name": "iShares 7-10 Year Treasury Bond ETF (7-10年期美债)"
+      },
+      {
+        "symbol": "SHY",
+        "name": "iShares 1-3 Year Treasury Bond ETF (1-3年期短债)"
+      },
+      {
+        "symbol": "SGOV",
+        "name": "iShares 0-3 Month Treasury Bond ETF (超短国债/类现金)"
+      },
+      {
+        "symbol": "BND",
+        "name": "Vanguard Total Bond Market ETF (美国全债市场)"
+      },
+      {
+        "symbol": "GLD",
+        "name": "SPDR Gold Shares (实物黄金避险)"
+      },
+      {
+        "symbol": "TIP",
+        "name": "iShares TIPS Bond ETF (抗通胀国债)"
+      },
+      {
+        "symbol": "XLP",
+        "name": "Consumer Staples Select Sector SPDR (必选消费防守)"
+      },
+      {
+        "symbol": "XLU",
+        "name": "Utilities Select Sector SPDR (公用事业防守)"
+      }
+    ],
+    "equity_broad": [
+      {
+        "symbol": "SPY",
+        "name": "SPDR S&P 500 ETF Trust (标普500)"
+      },
+      {
+        "symbol": "VOO",
+        "name": "Vanguard S&P 500 ETF (先锋标普500)"
+      },
+      {
+        "symbol": "QQQ",
+        "name": "Invesco QQQ Trust (纳斯达克100)"
+      },
+      {
+        "symbol": "QQQM",
+        "name": "Invesco NASDAQ 100 ETF (低费率纳指100)"
+      },
+      {
+        "symbol": "DIA",
+        "name": "SPDR Dow Jones Industrial Average ETF (道琼斯)"
+      },
+      {
+        "symbol": "IWM",
+        "name": "iShares Russell 2000 ETF (罗素2000小盘)"
+      },
+      {
+        "symbol": "XLK",
+        "name": "Technology Select Sector SPDR (科技行业)"
+      },
+      {
+        "symbol": "SMH",
+        "name": "VanEck Semiconductor ETF (半导体行业)"
+      },
+      {
+        "symbol": "SOXX",
+        "name": "iShares Semiconductor ETF (费城半导体)"
+      }
+    ]
+  }
+}

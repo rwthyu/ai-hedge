@@ -1,7 +1,10 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useId, useState } from 'react';
 import { Shield, TrendingUp, RefreshCw, Save, ArrowUpRight, ArrowDownRight } from 'lucide-react';
 import { ResponsiveContainer, PieChart, Pie, Cell, Tooltip, Legend } from 'recharts';
 import { api } from '../services/api';
+import { etfStaticApi } from '../services/etfStaticAdapter';
+
+const etfApi = import.meta.env.VITE_STANDALONE_ETF === 'true' ? etfStaticApi : api;
 
 interface Props {
   onOpenChart: (symbol: string) => void;
@@ -39,7 +42,8 @@ const TemperatureGauge: React.FC<{ value: number; label: string }> = ({ value, l
   const nx = cx + needleLen * Math.cos(rad);
   const ny = cy + needleLen * Math.sin(rad);
 
-  const gradId = `gaugeGrad_${label.replace(/\s+/g, '')}`;
+  const rawId = useId();
+  const gradId = `gaugeGrad_${rawId.replace(/[^a-zA-Z0-9_-]/g, '')}`;
   const valColor = clamped < 35 ? '#10b981' : clamped < 68 ? '#f59e0b' : '#ef4444';
 
   return (
@@ -121,7 +125,7 @@ export const EtfPortfolioPage: React.FC<Props> = ({ onOpenChart }) => {
   const loadStatus = async () => {
     setLoading(true);
     try {
-      const data = await api.getEtfSleeveStatus();
+      const data = await etfApi.getEtfSleeveStatus();
       syncFromStatus(data);
     } catch (e: any) {
       setErr(e.message);
@@ -134,7 +138,7 @@ export const EtfPortfolioPage: React.FC<Props> = ({ onOpenChart }) => {
     setLoading(true);
     setErr(null);
     try {
-      const next = await api.updateEtfSleevePlan({
+      const next = await etfApi.updateEtfSleevePlan({
         pyramid: pyrDraft
           ? {
               enabled: pyrDraft.enabled,
@@ -181,7 +185,7 @@ export const EtfPortfolioPage: React.FC<Props> = ({ onOpenChart }) => {
     setErr(null);
     setMsg(null);
     try {
-      const res = await api.executeEtfSuggestion({
+      const res = await etfApi.executeEtfSuggestion({
         symbol: sug.symbol,
         side: sug.side,
         amount_usd: sug.amount_usd,
@@ -205,11 +209,26 @@ export const EtfPortfolioPage: React.FC<Props> = ({ onOpenChart }) => {
     loadStatus();
   }, []);
 
+  const handleSwitchStrategyMode = async (mode: 'strategy_a' | 'strategy_b' | 'strategy_c', label: string) => {
+    setLoading(true);
+    setErr(null);
+    try {
+      const next = await etfApi.updateEtfSleevePlan({ strategy_mode: mode });
+      syncFromStatus(next);
+      const adjNote = next?.strategy_guidance?.rule_adjustment_note || '';
+      setMsg(`已切换至「${label}」${adjNote ? `：${adjNote}` : ''}`);
+    } catch (e: any) {
+      setErr(e.message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const handleSwitchRegime = async (regime: 'bull' | 'neutral' | 'bear') => {
     setLoading(true);
     setErr(null);
     try {
-      const next = await api.updateEtfSleeveConfig({ active_regime: regime });
+      const next = await etfApi.updateEtfSleeveConfig({ active_regime: regime });
       syncFromStatus(next);
       setMsg(`已切换至「${REGIME_META[regime].label}」：${REGIME_META[regime].desc}`);
     } catch (e: any) {
@@ -223,7 +242,7 @@ export const EtfPortfolioPage: React.FC<Props> = ({ onOpenChart }) => {
     setLoading(true);
     setErr(null);
     try {
-      const next = await api.updateEtfSleeveConfig({
+      const next = await etfApi.updateEtfSleeveConfig({
         total_capital_usd: totalCap,
         stock_sleeve_cap_usd: stockCap,
         etf_sleeve_capital_usd: etfCap,
@@ -242,7 +261,7 @@ export const EtfPortfolioPage: React.FC<Props> = ({ onOpenChart }) => {
     setErr(null);
     setMsg(null);
     try {
-      const res = await api.submitEtfSleeveOrder({
+      const res = await etfApi.submitEtfSleeveOrder({
         symbol,
         side,
         amount_usd: amountUsd,
@@ -351,6 +370,16 @@ export const EtfPortfolioPage: React.FC<Props> = ({ onOpenChart }) => {
           <div className="metric-label">
             总资金 ${status.total_capital_usd.toLocaleString()} = 股票波段仓上限 ${stock.cap_usd.toLocaleString()} + ETF 稳健仓 ${etf.capital_base_usd.toLocaleString()}
           </div>
+          {status.snapshot_meta?.is_static && (
+            <div style={{ marginTop: 6, display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+              <span className="badge badge-blue" style={{ fontSize: 11 }}>
+                ☁️ 每日自动更新 · 数据截至 {status.snapshot_meta.as_of_date}（{status.snapshot_meta.generated_at_cn}）
+              </span>
+              <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                隐私保护：你的策略选择与模拟仓位仅保存在本机浏览器
+              </span>
+            </div>
+          )}
         </div>
         <button className="btn" disabled={loading} onClick={loadStatus}>
           <RefreshCw size={14} /> 刷新净值与诊断
@@ -371,15 +400,25 @@ export const EtfPortfolioPage: React.FC<Props> = ({ onOpenChart }) => {
       {status.market_temperature && (() => {
         const mt = status.market_temperature;
         const barColor = (pct: number, tone?: string) =>
-          tone === 'yield_info' ? '#38bdf8' : pct < 35 ? '#10b981' : pct < 68 ? '#f59e0b' : '#ef4444';
+          tone === 'yield_info'
+            ? '#38bdf8'
+            : tone === 'fear_info'
+              ? '#a855f7'
+              : pct < 35
+                ? '#10b981'
+                : pct < 68
+                  ? '#f59e0b'
+                  : '#ef4444';
         const barBg = (pct: number, tone?: string) =>
           tone === 'yield_info'
             ? 'rgba(56,189,248,0.16)'
-            : pct < 35
-              ? 'rgba(16,185,129,0.14)'
-              : pct < 68
-                ? 'rgba(245,158,11,0.14)'
-                : 'rgba(239,68,68,0.14)';
+            : tone === 'fear_info'
+              ? 'rgba(168,85,247,0.18)'
+              : pct < 35
+                ? 'rgba(16,185,129,0.14)'
+                : pct < 68
+                  ? 'rgba(245,158,11,0.14)'
+                  : 'rgba(239,68,68,0.14)';
 
         return (
           <div className="card" style={{ padding: '18px 20px' }}>
@@ -410,7 +449,7 @@ export const EtfPortfolioPage: React.FC<Props> = ({ onOpenChart }) => {
                     {mt.action_hint}
                   </div>
                   <div className="metric-label" style={{ marginTop: 4, fontSize: 11, color: '#94a3b8' }}>
-                    SPY PE {mt.spy_pe_used}（{mt.spy_pe_source || '估算'}）· 盈利收益率 {mt.earnings_yield_pct}%
+                    SPY ETF PE {mt.spy_pe_used}（{mt.spy_pe_source || '估算'}，接近远期 PE 口径）· 盈利收益率 {mt.earnings_yield_pct}%
                   </div>
                   <div className="metric-label" style={{ marginTop: 3, fontSize: 11, color: '#64748b' }}>
                     基于 {mt.window_years || 10} 年跨牛熊周期（含 2016–2021 低利率基数 · MA200 去趋势偏离 · 52周回撤 · SPY/TLT 强弱 · VIX）
@@ -429,7 +468,7 @@ export const EtfPortfolioPage: React.FC<Props> = ({ onOpenChart }) => {
                   const pct = Math.max(4, Math.min(100, Number(b.pct || 0)));
                   return (
                     <div key={b.label} style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                      <div style={{ width: 96, textAlign: 'right', fontSize: 12.5, color: '#cbd5e1', flexShrink: 0 }}>
+                      <div style={{ width: 112, textAlign: 'right', fontSize: 12, color: '#cbd5e1', flexShrink: 0 }}>
                         {b.label}
                       </div>
                       <div
@@ -472,6 +511,162 @@ export const EtfPortfolioPage: React.FC<Props> = ({ onOpenChart }) => {
                   );
                 })}
               </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Strategy A / B / C Selector + Live Thermometer Guidance */}
+      {status.strategy_guidance && (() => {
+        const sg = status.strategy_guidance;
+        const modes: any[] = sg.modes || [];
+        return (
+          <div className="card" style={{ borderColor: 'rgba(16,185,129,0.42)' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: 10, marginBottom: 12 }}>
+              <div>
+                <h2 style={{ margin: '0 0 4px' }}>ETF 核心策略方案选择（策略 A / B / C · 20 年历史回测联动）</h2>
+                <div className="metric-label" style={{ color: '#cbd5e1' }}>
+                  💡 {sg.recommended_reason}
+                </div>
+              </div>
+              <span className="badge badge-green" style={{ fontSize: 11.5, padding: '4px 10px' }}>
+                当前生效：{sg.active_meta?.name || sg.active_mode}
+              </span>
+            </div>
+
+            <div className="grid grid-3" style={{ gap: 12 }}>
+              {modes.map((m: any) => {
+                const isActive = sg.active_mode === m.id;
+                const isRec = sg.recommended_mode === m.id;
+                return (
+                  <div
+                    key={m.id}
+                    onClick={() => !loading && handleSwitchStrategyMode(m.id, m.name)}
+                    style={{
+                      cursor: loading ? 'wait' : 'pointer',
+                      borderRadius: 10,
+                      padding: '13px 14px',
+                      border: isActive ? `2px solid ${m.color}` : '1px solid var(--border)',
+                      background: isActive ? `${m.color}18` : 'var(--bg-elevated)',
+                      transition: 'all 0.2s ease',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      justifyContent: 'space-between',
+                      gap: 8,
+                    }}
+                  >
+                    <div>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, marginBottom: 6 }}>
+                        <b style={{ fontSize: 13.5, color: isActive ? '#fff' : '#e2e8f0' }}>{m.name}</b>
+                        <div style={{ display: 'flex', gap: 4, flexShrink: 0 }}>
+                          {isRec && (
+                            <span
+                              style={{
+                                fontSize: 10,
+                                padding: '1px 6px',
+                                borderRadius: 999,
+                                background: 'rgba(250,204,21,0.18)',
+                                color: '#fde047',
+                                fontWeight: 700,
+                              }}
+                            >
+                              ★ 推荐
+                            </span>
+                          )}
+                          {isActive && (
+                            <span
+                              style={{
+                                fontSize: 10,
+                                padding: '1px 6px',
+                                borderRadius: 999,
+                                background: m.color,
+                                color: '#0f172a',
+                                fontWeight: 700,
+                              }}
+                            >
+                              已启用
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      <div style={{ fontSize: 11.5, color: '#cbd5e1', lineHeight: 1.45, marginBottom: 6 }}>
+                        {m.subtitle}
+                      </div>
+                      <div
+                        style={{
+                          fontSize: 11,
+                          padding: '4px 8px',
+                          borderRadius: 6,
+                          background: 'rgba(15,23,42,0.55)',
+                          color: m.color,
+                          fontWeight: 600,
+                          marginBottom: 6,
+                        }}
+                      >
+                        📊 {m.backtest_20y}
+                      </div>
+                      <div style={{ fontSize: 11, color: 'var(--text-muted)', lineHeight: 1.4 }}>
+                        {m.fit_scene}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn"
+                      disabled={loading || isActive}
+                      style={{
+                        width: '100%',
+                        justifyContent: 'center',
+                        padding: '5px 10px',
+                        fontSize: 11.5,
+                        borderColor: isActive ? m.color : 'var(--border)',
+                        background: isActive ? `${m.color}30` : 'transparent',
+                        color: isActive ? '#fff' : '#cbd5e1',
+                      }}
+                    >
+                      {isActive ? `当前正在执行策略 ${m.code}` : `切换至策略 ${m.code}`}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Live Thermometer Actionable Prompts */}
+            <div
+              style={{
+                marginTop: 14,
+                padding: '12px 14px',
+                borderRadius: 8,
+                background: 'rgba(15, 23, 42, 0.65)',
+                border: '1px solid rgba(56, 189, 248, 0.3)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 6,
+                fontSize: 12,
+                lineHeight: 1.5,
+              }}
+            >
+              <div style={{ fontWeight: 700, color: '#38bdf8', fontSize: 12.5 }}>
+                🌡️ 双温度计实时联动策略提示（随当前温度与所选 A/B/C 方案自动计算）
+              </div>
+              <div style={{ color: '#f8fafc' }}>
+                • <b>动态配比边界：</b>{sg.rule_adjustment_note}
+                {' '}（当前生效：防守目标 <b>{(rules.defensive_target_pct * 100).toFixed(0)}%</b> · 权益上限 ≤ <b>{(rules.max_equity_pct * 100).toFixed(0)}%</b> · 现金底线 ≥ <b>{(rules.min_cash_pct * 100).toFixed(0)}%</b>）
+              </div>
+              {sg.mode_specific_tip && (
+                <div style={{ color: '#e2e8f0' }}>
+                  • <b>象限仓位指引：</b>{sg.mode_specific_tip}
+                </div>
+              )}
+              {sg.pyramid_spacing_tip && (
+                <div style={{ color: '#fcd34d' }}>
+                  • <b>分批节奏提示：</b>{sg.pyramid_spacing_tip}
+                </div>
+              )}
+              {sg.bond_duration_tip && (
+                <div style={{ color: '#7dd3fc' }}>
+                  • <b>债券久期防守：</b>{sg.bond_duration_tip}
+                </div>
+              )}
             </div>
           </div>
         );
@@ -601,6 +796,13 @@ export const EtfPortfolioPage: React.FC<Props> = ({ onOpenChart }) => {
                       >
                         {sug.source_label}
                       </span>
+                      {sug.valuation_scaled && (
+                        <div style={{ marginTop: 4 }}>
+                          <span className="badge badge-amber" style={{ fontSize: 10 }}>
+                            ERP 估值偏贵 · 50% 轻仓
+                          </span>
+                        </div>
+                      )}
                     </td>
                     <td>
                       <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
@@ -614,6 +816,11 @@ export const EtfPortfolioPage: React.FC<Props> = ({ onOpenChart }) => {
                     </td>
                     <td>
                       <b>${sug.amount_usd.toLocaleString()}</b>
+                      {sug.valuation_scaled && sug.base_amount_usd && (
+                        <div className="metric-label" style={{ fontSize: 10.5, color: '#fbbf24' }}>
+                          原计划 ${sug.base_amount_usd.toLocaleString()} × 50%
+                        </div>
+                      )}
                       <div className="metric-label" style={{ fontSize: 11 }}>
                         约 {sug.est_qty} 股 @ ${sug.price}
                       </div>
@@ -655,6 +862,94 @@ export const EtfPortfolioPage: React.FC<Props> = ({ onOpenChart }) => {
                   <Save size={12} /> 保存计划
                 </button>
               </div>
+            </div>
+            {pyrDraft.erp_guardrail_active && (
+              <div
+                style={{
+                  marginBottom: 10,
+                  padding: '8px 10px',
+                  borderRadius: 6,
+                  background: 'rgba(245, 158, 11, 0.12)',
+                  border: '1px solid rgba(245, 158, 11, 0.38)',
+                  color: '#fcd34d',
+                  fontSize: 11.5,
+                  lineHeight: 1.45,
+                }}
+              >
+                ⚠️ {pyrDraft.erp_guardrail_note}
+              </div>
+            )}
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 10 }}>
+              <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>档位间距模板：</span>
+              <button
+                type="button"
+                className="btn"
+                style={{ padding: '3px 8px', fontSize: 11 }}
+                disabled={loading}
+                onClick={() => {
+                  const anchor = Math.max(Number(pyrDraft.anchor_price || pyrDraft.current_spy_price || 1), 1);
+                  const preset = [
+                    { tier: 1, label: '第1档 · 现价轻仓试探', drop_pct: 0.0, weight: 0.1 },
+                    { tier: 2, label: '第2档 · 再跌 -5% 加仓', drop_pct: -0.05, weight: 0.2 },
+                    { tier: 3, label: '第3档 · 跌 -10% 恐慌重仓', drop_pct: -0.1, weight: 0.3 },
+                    { tier: 4, label: '第4档 · 暴跌 -15% 黄金坑', drop_pct: -0.15, weight: 0.4 },
+                  ];
+                  const scale = pyrDraft.erp_guardrail_active ? Number(pyrDraft.erp_scale_factor || 0.5) : 1.0;
+                  const nextTiers = preset.map((p, idx) => {
+                    const prev = (pyrDraft.tiers || [])[idx] || {};
+                    const baseAmt = Math.round(Number(pyrDraft.budget_usd || 0) * p.weight);
+                    return {
+                      ...prev,
+                      ...p,
+                      executed: Boolean(prev.executed),
+                      trigger_spy_price: Number((anchor * (1 + p.drop_pct)).toFixed(2)),
+                      base_amount_usd: baseAmt,
+                      amount_usd: Math.round(baseAmt * scale),
+                    };
+                  });
+                  setPyrDraft({ ...pyrDraft, tiers: nextTiers });
+                  setMsg('已载入「标准回调模板 (0% / -5% / -10% / -15%)」，请点击「保存计划」生效。');
+                }}
+              >
+                标准回调 (0/-5/-10/-15%)
+              </button>
+              <button
+                type="button"
+                className="btn"
+                style={{
+                  padding: '3px 8px',
+                  fontSize: 11,
+                  borderColor: 'rgba(245, 158, 11, 0.5)',
+                  color: '#fcd34d',
+                }}
+                disabled={loading}
+                onClick={() => {
+                  const anchor = Math.max(Number(pyrDraft.anchor_price || pyrDraft.current_spy_price || 1), 1);
+                  const preset = [
+                    { tier: 1, label: '第1档 · 加息回调 -5% 试探', drop_pct: -0.05, weight: 0.1 },
+                    { tier: 2, label: '第2档 · 跌 -10% 稳步加仓', drop_pct: -0.1, weight: 0.2 },
+                    { tier: 3, label: '第3档 · 深跌 -18% 恐慌重仓', drop_pct: -0.18, weight: 0.3 },
+                    { tier: 4, label: '第4档 · 熊市 -25% 终极黄金坑', drop_pct: -0.25, weight: 0.4 },
+                  ];
+                  const scale = pyrDraft.erp_guardrail_active ? Number(pyrDraft.erp_scale_factor || 0.5) : 1.0;
+                  const nextTiers = preset.map((p, idx) => {
+                    const prev = (pyrDraft.tiers || [])[idx] || {};
+                    const baseAmt = Math.round(Number(pyrDraft.budget_usd || 0) * p.weight);
+                    return {
+                      ...prev,
+                      ...p,
+                      executed: Boolean(prev.executed),
+                      trigger_spy_price: Number((anchor * (1 + p.drop_pct)).toFixed(2)),
+                      base_amount_usd: baseAmt,
+                      amount_usd: Math.round(baseAmt * scale),
+                    };
+                  });
+                  setPyrDraft({ ...pyrDraft, tiers: nextTiers });
+                  setMsg('已载入「加息/深熊宽间距模板 (-5% / -10% / -18% / -25%)」，请点击「保存计划」生效。');
+                }}
+              >
+                加息/深熊宽间距 (-5/-10/-18/-25%)
+              </button>
             </div>
             <div className="form-grid" style={{ marginBottom: 10 }}>
               <div className="field">
@@ -761,7 +1056,14 @@ export const EtfPortfolioPage: React.FC<Props> = ({ onOpenChart }) => {
                         />
                       </td>
                       <td>${t.trigger_spy_price}</td>
-                      <td><b>${(t.amount_usd || 0).toLocaleString()}</b></td>
+                      <td>
+                        <b>${(t.amount_usd || 0).toLocaleString()}</b>
+                        {t.valuation_scaled && t.base_amount_usd && (
+                          <div style={{ fontSize: 10, color: '#fbbf24' }}>
+                            原 ${t.base_amount_usd.toLocaleString()} · 50%
+                          </div>
+                        )}
+                      </td>
                       <td>
                         <span
                           className={`badge ${

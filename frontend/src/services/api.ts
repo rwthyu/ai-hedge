@@ -242,8 +242,12 @@ export const api = {
     qty?: number;
     bucket_override?: 'defensive' | 'equity_broad';
   }) => req<any>('/api/etf-sleeve/order', { method: 'POST', body: JSON.stringify(payload) }),
-  updateEtfSleevePlan: (payload: { pyramid?: any; dca?: any; reset_anchor_to_live?: boolean }) =>
-    req<any>('/api/etf-sleeve/plan', { method: 'PUT', body: JSON.stringify(payload) }),
+  updateEtfSleevePlan: (payload: {
+    strategy_mode?: 'strategy_a' | 'strategy_b' | 'strategy_c';
+    pyramid?: any;
+    dca?: any;
+    reset_anchor_to_live?: boolean;
+  }) => req<any>('/api/etf-sleeve/plan', { method: 'PUT', body: JSON.stringify(payload) }),
   executeEtfSuggestion: (payload: {
     symbol: string;
     side: 'buy' | 'sell';

@@ -122,7 +122,7 @@ def compute_indicators_df(
         ],
         axis=1,
     ).max(axis=1)
-    out["atr14"] = tr.ewm(alpha=1.0 / atr_period, min_periods=atr_period, adjust=False).mean().bfill()
+    out["atr14"] = tr.ewm(alpha=1.0 / atr_period, min_periods=1, adjust=False).mean().bfill().fillna(0.0)
 
     up_move = high.diff()
     down_move = -low.diff()

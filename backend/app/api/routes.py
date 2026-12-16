@@ -380,6 +380,7 @@ class EtfOrderRequest(BaseModel):
 
 
 class EtfPlanUpdateRequest(BaseModel):
+    strategy_mode: Literal["strategy_a", "strategy_b", "strategy_c"] | None = None
     pyramid: dict | None = None
     dca: dict | None = None
     reset_anchor_to_live: bool = False
@@ -395,6 +396,27 @@ class EtfExecuteSuggestionRequest(BaseModel):
     inject_cashflow: bool = False
 
 
+def _compute_live_etf_market_temp(loader, spy_df=None) -> dict:
+    if spy_df is None:
+        spy_df = loader.load_daily_ohlcv("SPY", years=10)
+
+    def _safe_daily(s: str):
+        try:
+            return loader.load_daily_ohlcv(s, years=10)
+        except Exception:
+            return None
+
+    spy_meta = loader.load_metadata("SPY", "etf", spy_df)
+    pe_is_live = bool(spy_meta.pe_ratio and 8.0 <= float(spy_meta.pe_ratio) <= 60.0)
+    return compute_us_market_temperature(
+        spy_df=spy_df,
+        qqq_df=_safe_daily("QQQ"),
+        vix_df=_safe_daily("^VIX"),
+        tnx_df=_safe_daily("^TNX"),
+        tlt_df=_safe_daily("TLT"),
+        spy_pe=spy_meta.pe_ratio,
+        spy_pe_source="yfinance ETF口径" if pe_is_live else "默认估算 (24.5)",
+    )
 @router.get("/etf-sleeve/status")
 def get_etf_sleeve_status(request: Request):
     cfg = request.app.state.config_manager.load()
@@ -403,6 +425,7 @@ def get_etf_sleeve_status(request: Request):
     mgr = EtfSleeveManager(request.app.state.db)
 
     spy_df = loader.load_daily_ohlcv("SPY", years=10)
+    market_temp = _compute_live_etf_market_temp(loader, spy_df=spy_df)
     stock_risk = broker.get_risk_status(cfg.risk_execution)
     stock_invested = sum(p.qty * p.current_price for p in broker.list_positions())
 
@@ -412,6 +435,7 @@ def get_etf_sleeve_status(request: Request):
     plan_raw = mgr.load_plan(spy_price=float(spy_df["close"].iloc[-1]))
     plan_syms = {
         "SPY",
+        "SGOV",
         str(plan_raw["pyramid"].get("voo_symbol", "VOO")).upper(),
         str(plan_raw["pyramid"].get("qqq_symbol", "QQQ")).upper(),
         str(plan_raw["dca"].get("defensive_symbol", "IEF")).upper(),
@@ -434,25 +458,9 @@ def get_etf_sleeve_status(request: Request):
         spy_df=spy_df,
         stock_sleeve_equity=stock_risk.equity,
         stock_sleeve_invested=stock_invested,
+        market_temperature=market_temp,
     )
-    # Compute live 10Y-cycle US Market Temperature Dashboard (SPY, QQQ, VIX, TNX, TLT)
-    def _safe_daily(s: str):
-        try:
-            return loader.load_daily_ohlcv(s, years=10)
-        except Exception:
-            return None
-
-    spy_meta = loader.load_metadata("SPY", "etf", spy_df)
-    pe_is_live = bool(spy_meta.pe_ratio and 8.0 <= float(spy_meta.pe_ratio) <= 60.0)
-    status["market_temperature"] = compute_us_market_temperature(
-        spy_df=spy_df,
-        qqq_df=_safe_daily("QQQ"),
-        vix_df=_safe_daily("^VIX"),
-        tnx_df=_safe_daily("^TNX"),
-        tlt_df=_safe_daily("TLT"),
-        spy_pe=spy_meta.pe_ratio,
-        spy_pe_source="yfinance 实时" if pe_is_live else "默认估算 (24.5)",
-    )
+    status["market_temperature"] = market_temp
     plan_view, daily_review = mgr.build_plan_and_daily_review(status, price_lookup)
     status["plan"] = plan_view
     status["daily_review"] = daily_review
@@ -467,6 +475,8 @@ def update_etf_sleeve_plan(payload: EtfPlanUpdateRequest, request: Request):
     spy_live = float(spy_df["close"].iloc[-1])
     cur = mgr.load_plan(spy_price=spy_live)
 
+    if payload.strategy_mode is not None:
+        cur["strategy_mode"] = payload.strategy_mode
     if payload.pyramid is not None:
         cur["pyramid"] = {**cur["pyramid"], **payload.pyramid}
     if payload.dca is not None:
@@ -489,6 +499,7 @@ def execute_etf_suggestion(payload: EtfExecuteSuggestionRequest, request: Reques
     sym = payload.symbol.strip().upper()
     df = loader.load_daily_ohlcv(sym, years=1)
     last_price = float(df["close"].iloc[-1])
+    market_temp = _compute_live_etf_market_temp(loader)
 
     # If this is a monthly DCA cashflow suggestion, inject the new monthly cashflow first
     if payload.source == "dca" and payload.inject_cashflow and payload.side == "buy":
@@ -503,6 +514,7 @@ def execute_etf_suggestion(payload: EtfExecuteSuggestionRequest, request: Reques
             price=last_price,
             alloc_cfg=cfg.portfolio_allocation,
             bucket_override=payload.bucket,
+            market_temperature=market_temp,
         )
     except EtfSleeveError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -556,6 +568,7 @@ def submit_etf_sleeve_order(payload: EtfOrderRequest, request: Request):
     sym = payload.symbol.strip().upper()
     df = loader.load_daily_ohlcv(sym, years=1)
     last_price = float(df["close"].iloc[-1])
+    market_temp = _compute_live_etf_market_temp(loader)
 
     try:
         order = mgr.submit_order(
@@ -566,6 +579,7 @@ def submit_etf_sleeve_order(payload: EtfOrderRequest, request: Request):
             price=last_price,
             alloc_cfg=cfg.portfolio_allocation,
             bucket_override=payload.bucket_override,
+            market_temperature=market_temp,
         )
     except EtfSleeveError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
