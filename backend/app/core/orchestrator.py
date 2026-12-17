@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
 import pandas as pd
@@ -41,13 +42,34 @@ class QuantOrchestrator:
         self.council = council
         self.broker = broker
 
-    async def run_full_scan(self, cfg: StrategyConfigModel | None = None) -> ScanFunnelSummary:
+    async def run_full_scan(
+        self,
+        cfg: StrategyConfigModel | None = None,
+        force_refresh: bool = True,
+    ) -> ScanFunnelSummary:
         cfg = cfg or self.config_manager.load()
         run_id = f"run-{uuid.uuid4().hex[:10]}"
         run_at = datetime.now(timezone.utc).isoformat()
 
         universe = self.data_loader.get_active_universe(cfg)
-        benchmark_df = self.data_loader.load_daily_ohlcv(cfg.universe.benchmark)
+
+        # 0. Pre-scan concurrent market data refresh (fallback to cache if single symbol fails)
+        all_syms = [cfg.universe.benchmark] + [s for s, _ in universe if s != cfg.universe.benchmark]
+
+        def _refresh_one(sym: str) -> tuple[str, pd.DataFrame | None]:
+            try:
+                return sym, self.data_loader.load_daily_ohlcv(sym, force_refresh=force_refresh)
+            except Exception:
+                return sym, None
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            refreshed = dict(pool.map(_refresh_one, all_syms))
+
+        data_updated_at = datetime.now(timezone.utc).isoformat()
+        benchmark_df = refreshed.get(cfg.universe.benchmark)
+        if benchmark_df is None:
+            benchmark_df = self.data_loader.load_daily_ohlcv(cfg.universe.benchmark)
+        latest_market_date = str(benchmark_df.index[-1])[:10] if len(benchmark_df) > 0 else ""
 
         daily_cache: dict[str, pd.DataFrame] = {}
         meta_cache = {}
@@ -56,7 +78,9 @@ class QuantOrchestrator:
 
         # 1. Universe Admission: >= $5B market cap for stocks (ETF exempt) + High Liquidity
         for sym, asset_type in universe:
-            df = self.data_loader.load_daily_ohlcv(sym)
+            df = refreshed.get(sym)
+            if df is None:
+                df = self.data_loader.load_daily_ohlcv(sym)
             daily_cache[sym] = df
             meta = self.data_loader.load_metadata(sym, asset_type, df)
             meta_cache[sym] = meta
@@ -171,10 +195,14 @@ class QuantOrchestrator:
 
         # Refresh dynamic rules & MA20 pullback probabilities for open positions
         for pos in self.broker.list_positions():
-            df_p = daily_cache.get(pos.symbol) or self.data_loader.load_daily_ohlcv(pos.symbol)
-            snap_p = indicators_map.get(pos.symbol) or build_technical_snapshot(
-                pos.symbol, df_p, cfg.indicator_filters, benchmark_df=benchmark_df
-            )
+            df_p = daily_cache.get(pos.symbol)
+            if df_p is None:
+                df_p = self.data_loader.load_daily_ohlcv(pos.symbol)
+            snap_p = indicators_map.get(pos.symbol)
+            if snap_p is None:
+                snap_p = build_technical_snapshot(
+                    pos.symbol, df_p, cfg.indicator_filters, benchmark_df=benchmark_df
+                )
             rule_eval = evaluate_position_rules(
                 symbol=pos.symbol,
                 daily_df=df_p,
@@ -204,6 +232,9 @@ class QuantOrchestrator:
             details={
                 "timeframe": cfg.intraday_timing.timeframe,
                 "execution_mode": cfg.risk_execution.execution_mode,
+                "data_updated_at": data_updated_at,
+                "latest_market_date": latest_market_date,
+                "force_refreshed": force_refresh,
                 "liquidity_symbols": [s for s, _ in liquid_items],
                 "indicator_symbols": [s for s, _ in indicator_passed],
                 "pattern_symbols": [s for s, _ in pattern_passed],

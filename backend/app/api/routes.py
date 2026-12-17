@@ -54,9 +54,9 @@ def update_config(payload: StrategyConfigModel, request: Request) -> StrategyCon
 
 
 @router.post("/runs/scan")
-async def trigger_scan(request: Request):
+async def trigger_scan(request: Request, force_refresh: bool = Query(True)):
     orch = request.app.state.orchestrator
-    return await orch.run_full_scan()
+    return await orch.run_full_scan(force_refresh=force_refresh)
 
 
 @router.get("/runs/latest")

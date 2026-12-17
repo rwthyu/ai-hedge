@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import time
+import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Literal
@@ -314,25 +315,52 @@ class MarketDataLoader:
                     seen.add(sym)
         return items
 
+    @staticmethod
+    def _safe_read_parquet(cache_file: Path) -> pd.DataFrame | None:
+        try:
+            return pd.read_parquet(cache_file)
+        except Exception:
+            try:
+                cache_file.unlink(missing_ok=True)
+            except Exception:
+                pass
+            return None
+
+    @staticmethod
+    def _atomic_write_parquet(df: pd.DataFrame, cache_file: Path) -> None:
+        tmp_file = cache_file.with_name(f"{cache_file.name}.{uuid.uuid4().hex[:8]}.tmp")
+        try:
+            df.to_parquet(tmp_file)
+            os.replace(tmp_file, cache_file)
+        except Exception:
+            try:
+                tmp_file.unlink(missing_ok=True)
+            except Exception:
+                pass
+
     def load_daily_ohlcv(self, symbol: str, years: int = 5, force_refresh: bool = False) -> pd.DataFrame:
         cache_file = self.cache_dir / f"{symbol}_1d_{years}y.parquet"
         if not force_refresh and cache_file.exists():
             mtime = datetime.fromtimestamp(cache_file.stat().st_mtime, tz=timezone.utc)
             if datetime.now(timezone.utc) - mtime < timedelta(hours=12):
-                df = pd.read_parquet(cache_file)
-                if len(df) >= 1:
+                df = self._safe_read_parquet(cache_file)
+                if df is not None and len(df) >= 1:
                     return df
 
         if self.mode in ("auto", "live"):
             df = self._fetch_yfinance_daily(symbol, years=years)
             if df is not None and len(df) >= 1:
                 self.last_source = "yfinance"
-                df.to_parquet(cache_file)
+                self._atomic_write_parquet(df, cache_file)
                 return df
+            if cache_file.exists():
+                cached_df = self._safe_read_parquet(cache_file)
+                if cached_df is not None and len(cached_df) >= 200:
+                    return cached_df
 
         self.last_source = "synthetic"
         df = generate_synthetic_daily_ohlcv(symbol, bars=min(years, 10) * 252)
-        df.to_parquet(cache_file)
+        self._atomic_write_parquet(df, cache_file)
         return df
 
     def load_intraday_ohlcv(

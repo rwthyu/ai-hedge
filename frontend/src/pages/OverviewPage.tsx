@@ -23,6 +23,21 @@ interface Props {
   onNavigate: (tab: 'overview' | 'config' | 'pattern' | 'agents' | 'execution' | 'chart', symbol?: string) => void;
 }
 
+const formatLocalTime = (iso?: string) => {
+  if (!iso) return '尚未扫描';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleString('zh-CN', {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  });
+};
+
 export const OverviewPage: React.FC<Props> = ({
   risk,
   latestRun,
@@ -66,10 +81,14 @@ export const OverviewPage: React.FC<Props> = ({
           <div className="metric-label">
             美股多周期波段（数天至数周）· 历史相似 K 线 + 4 流派并发 Agent + 小时以下择时
           </div>
+          <div className="metric-label" style={{ marginTop: 3, fontSize: 11.5, color: '#94a3b8' }}>
+            数据更新时间：{formatLocalTime(summary?.details?.data_updated_at || summary?.run_at)} · 最新行情日：
+            {summary?.details?.latest_market_date || '-'}
+          </div>
         </div>
         <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
           <button className="btn btn-primary" disabled={loading} onClick={onScan}>
-            <Play size={14} /> 立即执行今日选股扫描
+            <Play size={14} /> {loading ? '正在更新行情并扫描...' : '立即执行今日选股扫描'}
           </button>
           <button className="btn" disabled={loading} onClick={onBacktest}>
             <TrendingUp size={14} /> 运行策略历史回测
@@ -128,7 +147,10 @@ export const OverviewPage: React.FC<Props> = ({
             {summary?.data_source || '未运行'} · {summary?.details?.timeframe || '15m'}
           </div>
           <div className="metric-label">
-            执行模式：{summary?.details?.execution_mode || 'semi_auto'}
+            更新时间：{formatLocalTime(summary?.details?.data_updated_at || summary?.run_at)}
+          </div>
+          <div className="metric-label" style={{ marginTop: 2 }}>
+            最新行情日：{summary?.details?.latest_market_date || '-'} · 模式：{summary?.details?.execution_mode || 'semi_auto'}
           </div>
         </div>
       </div>

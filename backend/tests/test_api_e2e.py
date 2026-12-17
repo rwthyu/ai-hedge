@@ -34,6 +34,9 @@ def test_api_config_hot_update_scan_backtest_and_execution(tmp_path):
     summary = scan_resp.json()
     assert summary["universe_total"] == 5
     assert summary["liquidity_passed"] == 5
+    assert summary["details"]["data_updated_at"]
+    assert len(summary["details"]["latest_market_date"]) == 10
+    assert summary["details"]["force_refreshed"] is True
 
     # 3. Similarity & pullback endpoints
     sim_resp = client.get("/api/similarity/AAPL")
@@ -170,3 +173,33 @@ def test_intel_feed_strict_relevance_filter_for_ambiguous_ticker_dis():
         en_names,
         zh_names,
     )
+
+
+def test_scan_with_open_position_and_corrupt_parquet_recovery(tmp_path):
+    app = create_app(
+        config_path=tmp_path / "strategy_config.yaml",
+        db_path=tmp_path / "test.db",
+        cache_dir=tmp_path / "cache",
+        data_mode="synthetic",
+        custom_indicators_dir=tmp_path / "custom_inds",
+    )
+    client = TestClient(app)
+
+    cfg = client.get("/api/config").json()
+    cfg["universe"]["stocks"] = ["AAPL", "MSFT"]
+    cfg["universe"]["etfs"] = ["SPY"]
+    client.put("/api/config", json=cfg)
+
+    # Create an open position in broker (previously triggered DataFrame truth-value error during scan)
+    risk_cfg = app.state.config_manager.load().risk_execution
+    app.state.broker.submit_entry_order("AAPL", "stock", 10, 150.0, 140.0, risk_cfg)
+
+    # Write a corrupted parquet file to verify self-healing recovery
+    corrupt_path = (tmp_path / "cache") / "SPY_1d_5y.parquet"
+    corrupt_path.parent.mkdir(parents=True, exist_ok=True)
+    corrupt_path.write_bytes(b"corrupted-parquet-header")
+
+    scan_resp = client.post("/api/runs/scan")
+    assert scan_resp.status_code == 200
+    assert scan_resp.json()["universe_total"] == 3
+    assert len(app.state.data_loader.load_daily_ohlcv("SPY", years=5)) >= 200
