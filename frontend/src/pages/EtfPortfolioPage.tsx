@@ -122,11 +122,15 @@ export const EtfPortfolioPage: React.FC<Props> = ({ onOpenChart }) => {
     if (data.plan?.dca) setDcaDraft(data.plan.dca);
   };
 
-  const loadStatus = async () => {
+  const loadStatus = async (forceRefresh = false) => {
     setLoading(true);
+    setErr(null);
     try {
-      const data = await etfApi.getEtfSleeveStatus();
+      const data = await etfApi.getEtfSleeveStatus(forceRefresh);
       syncFromStatus(data);
+      if (forceRefresh) {
+        setMsg(`已完成增量行情更新（最新行情日：${data.latest_market_date || '-'}），双温度计与诊断已刷新。`);
+      }
     } catch (e: any) {
       setErr(e.message);
     } finally {
@@ -205,8 +209,25 @@ export const EtfPortfolioPage: React.FC<Props> = ({ onOpenChart }) => {
     }
   };
 
+  const handleHistoryYearsChange = async (years: 10 | 15) => {
+    setLoading(true);
+    setErr(null);
+    setMsg(null);
+    try {
+      const next = await etfApi.updateEtfSleeveConfig({ market_temp_history_years: years });
+      syncFromStatus(next);
+      setMsg(
+        `已切换至 ${years} 年历史周期（本地已补齐 ${next.data_start_date || '-'} ~ ${next.latest_market_date || '-'} 共 ${next.data_bars || 0} 交易日，后续刷新将自动智能补齐）。`,
+      );
+    } catch (e: any) {
+      setErr(e.message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
   useEffect(() => {
-    loadStatus();
+    loadStatus(false);
   }, []);
 
   const handleSwitchStrategyMode = async (mode: 'strategy_a' | 'strategy_b' | 'strategy_c', label: string) => {
@@ -370,6 +391,15 @@ export const EtfPortfolioPage: React.FC<Props> = ({ onOpenChart }) => {
           <div className="metric-label">
             总资金 ${status.total_capital_usd.toLocaleString()} = 股票波段仓上限 ${stock.cap_usd.toLocaleString()} + ETF 稳健仓 ${etf.capital_base_usd.toLocaleString()}
           </div>
+          {!status.snapshot_meta?.is_static && (
+            <div className="metric-label" style={{ marginTop: 3, fontSize: 11.5, color: '#94a3b8' }}>
+              本地行情覆盖：{status.data_start_date || '-'} ~ {status.latest_market_date || '-'}（{status.data_bars || 0} 交易日 ·{' '}
+              {status.history_years || 10}年周期，后续智能补齐） · 更新时间：
+              {status.data_updated_at
+                ? new Date(status.data_updated_at).toLocaleString('zh-CN', { hour12: false })
+                : '-'}
+            </div>
+          )}
           {status.snapshot_meta?.is_static && (
             <div style={{ marginTop: 6, display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
               <span className="badge badge-blue" style={{ fontSize: 11 }}>
@@ -381,9 +411,29 @@ export const EtfPortfolioPage: React.FC<Props> = ({ onOpenChart }) => {
             </div>
           )}
         </div>
-        <button className="btn" disabled={loading} onClick={loadStatus}>
-          <RefreshCw size={14} /> 刷新净值与诊断
-        </button>
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+          <select
+            value={status.history_years || 10}
+            disabled={loading}
+            onChange={(e) => handleHistoryYearsChange(Number(e.target.value) as 10 | 15)}
+            title="新用户首次或切换周期时自动拉取完整历史至今日，之后每次刷新仅智能补齐最新交易日"
+            style={{
+              background: 'var(--bg-elevated)',
+              border: '1px solid var(--border)',
+              color: 'var(--text)',
+              padding: '7px 10px',
+              borderRadius: 8,
+              fontSize: 12.5,
+              cursor: 'pointer',
+            }}
+          >
+            <option value={10}>10年历史数据</option>
+            <option value={15}>15年历史数据</option>
+          </select>
+          <button className="btn" disabled={loading} onClick={() => loadStatus(true)}>
+            <RefreshCw size={14} /> {loading ? '正在增量刷新...' : '刷新净值与诊断'}
+          </button>
+        </div>
       </div>
 
       {msg && <div className="toast">{msg}</div>}

@@ -203,3 +203,28 @@ def test_scan_with_open_position_and_corrupt_parquet_recovery(tmp_path):
     assert scan_resp.status_code == 200
     assert scan_resp.json()["universe_total"] == 3
     assert len(app.state.data_loader.load_daily_ohlcv("SPY", years=5)) >= 200
+
+
+def test_incremental_daily_merge_and_split_guard():
+    import pandas as pd
+    from app.core.data_loader import MarketDataLoader
+
+    idx1 = pd.date_range("2026-12-01", periods=5, freq="B")
+    ex = pd.DataFrame(
+        {"open": 100.0, "high": 101.0, "low": 99.0, "close": [100.0, 101.0, 102.0, 103.0, 104.0], "volume": 1e6},
+        index=idx1,
+    )
+    idx2 = pd.date_range("2026-12-04", periods=4, freq="B")
+    dl = pd.DataFrame(
+        {"open": 103.0, "high": 106.0, "low": 102.0, "close": [103.0, 104.0, 105.0, 106.0], "volume": 1e6},
+        index=idx2,
+    )
+    merged = MarketDataLoader._merge_incremental_daily(ex, dl)
+    assert merged is not None
+    assert len(merged) == 7
+    assert float(merged["close"].iloc[-1]) == 106.0
+
+    # 2:1 stock split on overlapping bar must return None to trigger full re-fetch
+    split_dl = dl.copy()
+    split_dl["close"] = split_dl["close"] * 0.5
+    assert MarketDataLoader._merge_incremental_daily(ex, split_dl) is None

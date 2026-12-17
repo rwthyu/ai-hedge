@@ -10,6 +10,7 @@ const STORAGE_KEY = 'ai_hedge_etf_pages_state_v1';
 interface LocalState {
   strategy_mode: 'strategy_a' | 'strategy_b' | 'strategy_c';
   active_regime: 'bull' | 'neutral' | 'bear';
+  market_temp_history_years?: 10 | 15;
   total_capital_usd: number;
   stock_sleeve_cap_usd: number;
   etf_sleeve_capital_usd: number;
@@ -69,13 +70,16 @@ function saveLocalState(st: LocalState): void {
 function buildStatusView(snap: any, st: LocalState): any {
   const prices: Record<string, number> = snap.prices || {};
   const spyPrice = Number(prices.SPY || snap.market_diagnostic?.spy_close || 695);
-  const mt = snap.market_temperature;
+  const histYears: 10 | 15 = st.market_temp_history_years === 15 ? 15 : 10;
+  const mt = snap.market_temperatures_by_years?.[String(histYears)] || snap.market_temperature;
+  const activeMatrix = snap.strategy_matrix_by_years?.[String(histYears)] || snap.strategy_matrix;
+  const cov = snap.data_coverage_by_years?.[String(histYears)] || {};
   const mode = st.strategy_mode || 'strategy_b';
   const regimeKey = st.active_regime || snap.default_regime || 'bull';
 
   const matrixEntry =
-    snap.strategy_matrix?.[mode]?.[regimeKey] ||
-    snap.strategy_matrix?.strategy_b?.bull || {
+    activeMatrix?.[mode]?.[regimeKey] ||
+    activeMatrix?.strategy_b?.bull || {
       regime_rules: { defensive_target_pct: 0.5, max_equity_pct: 0.4, min_cash_pct: 0.1, stock_sleeve_max_exposure_hint: 0.7 },
       strategy_guidance: null,
     };
@@ -319,6 +323,10 @@ function buildStatusView(snap: any, st: LocalState): any {
     all_regimes: snap.all_regimes,
     market_diagnostic: snap.market_diagnostic,
     market_temperature: mt,
+    history_years: histYears,
+    data_start_date: cov.start_date || '',
+    data_bars: cov.bars || 0,
+    latest_market_date: snap.as_of_date,
     rebalance,
     positions: posList,
     orders: (st.orders || []).slice().reverse().slice(0, 50),
@@ -341,7 +349,7 @@ function buildStatusView(snap: any, st: LocalState): any {
 }
 
 export const etfStaticApi = {
-  async getEtfSleeveStatus() {
+  async getEtfSleeveStatus(_forceRefresh = false) {
     const snap = await fetchSnapshot(true);
     const st = loadLocalState(snap);
     return buildStatusView(snap, st);
@@ -352,6 +360,7 @@ export const etfStaticApi = {
     stock_sleeve_cap_usd?: number;
     etf_sleeve_capital_usd?: number;
     active_regime?: 'bull' | 'neutral' | 'bear';
+    market_temp_history_years?: 10 | 15;
   }) {
     const snap = await fetchSnapshot();
     const st = loadLocalState(snap);
@@ -363,6 +372,9 @@ export const etfStaticApi = {
       st.cash = Math.max(0, Number((st.cash + delta).toFixed(2)));
     }
     if (payload.active_regime) st.active_regime = payload.active_regime;
+    if (payload.market_temp_history_years !== undefined) {
+      st.market_temp_history_years = payload.market_temp_history_years;
+    }
     saveLocalState(st);
     return buildStatusView(snap, st);
   },

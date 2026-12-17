@@ -164,6 +164,7 @@ class PortfolioAllocationConfig(BaseModel):
     stock_sleeve_cap_usd: float = Field(100_000.0, ge=0.0)
     etf_sleeve_capital_usd: float = Field(200_000.0, ge=0.0)
     active_regime: Literal["bull", "neutral", "bear"] = "bull"
+    market_temp_history_years: Literal[10, 15] = 10
     regimes: dict[Literal["bull", "neutral", "bear"], EtfRegimeAllocation] = Field(
         default_factory=lambda: {
             "bull": EtfRegimeAllocation(

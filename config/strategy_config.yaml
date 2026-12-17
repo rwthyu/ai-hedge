@@ -157,6 +157,7 @@ portfolio_allocation:
   stock_sleeve_cap_usd: 100000.0
   etf_sleeve_capital_usd: 200000.0
   active_regime: bear
+  market_temp_history_years: 15
   regimes:
     bull:
       defensive_target_pct: 0.5

@@ -366,6 +366,7 @@ class EtfAllocationUpdateRequest(BaseModel):
     stock_sleeve_cap_usd: float | None = None
     etf_sleeve_capital_usd: float | None = None
     active_regime: Literal["bull", "neutral", "bear"] | None = None
+    market_temp_history_years: Literal[10, 15] | None = None
     defensive_target_pct: float | None = None
     max_equity_pct: float | None = None
     min_cash_pct: float | None = None
@@ -396,36 +397,53 @@ class EtfExecuteSuggestionRequest(BaseModel):
     inject_cashflow: bool = False
 
 
-def _compute_live_etf_market_temp(loader, spy_df=None) -> dict:
+def _compute_live_etf_market_temp(
+    loader,
+    spy_df=None,
+    force_refresh: bool = False,
+    history_years: int = 10,
+) -> dict:
     if spy_df is None:
-        spy_df = loader.load_daily_ohlcv("SPY", years=10)
+        spy_df = loader.load_daily_ohlcv("SPY", years=history_years, force_refresh=force_refresh)
 
     def _safe_daily(s: str):
         try:
-            return loader.load_daily_ohlcv(s, years=10)
+            return s, loader.load_daily_ohlcv(s, years=history_years, force_refresh=force_refresh)
         except Exception:
-            return None
+            return s, None
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        fetched = dict(pool.map(_safe_daily, ["QQQ", "^VIX", "^TNX", "TLT"]))
 
     spy_meta = loader.load_metadata("SPY", "etf", spy_df)
     pe_is_live = bool(spy_meta.pe_ratio and 8.0 <= float(spy_meta.pe_ratio) <= 60.0)
     return compute_us_market_temperature(
         spy_df=spy_df,
-        qqq_df=_safe_daily("QQQ"),
-        vix_df=_safe_daily("^VIX"),
-        tnx_df=_safe_daily("^TNX"),
-        tlt_df=_safe_daily("TLT"),
+        qqq_df=fetched.get("QQQ"),
+        vix_df=fetched.get("^VIX"),
+        tnx_df=fetched.get("^TNX"),
+        tlt_df=fetched.get("TLT"),
         spy_pe=spy_meta.pe_ratio,
         spy_pe_source="yfinance ETF口径" if pe_is_live else "默认估算 (24.5)",
+        window_years=history_years,
     )
+
+
 @router.get("/etf-sleeve/status")
-def get_etf_sleeve_status(request: Request):
+def get_etf_sleeve_status(request: Request, force_refresh: bool = Query(False)):
     cfg = request.app.state.config_manager.load()
     loader = request.app.state.data_loader
     broker = request.app.state.broker
     mgr = EtfSleeveManager(request.app.state.db)
 
-    spy_df = loader.load_daily_ohlcv("SPY", years=10)
-    market_temp = _compute_live_etf_market_temp(loader, spy_df=spy_df)
+    history_years = int(getattr(cfg.portfolio_allocation, "market_temp_history_years", 10) or 10)
+    spy_df = loader.load_daily_ohlcv("SPY", years=history_years, force_refresh=force_refresh)
+    market_temp = _compute_live_etf_market_temp(
+        loader,
+        spy_df=spy_df,
+        force_refresh=force_refresh,
+        history_years=history_years,
+    )
     stock_risk = broker.get_risk_status(cfg.risk_execution)
     stock_invested = sum(p.qty * p.current_price for p in broker.list_positions())
 
@@ -443,14 +461,19 @@ def get_etf_sleeve_status(request: Request):
         str(plan_raw["dca"].get("cash_etf_symbol", "SGOV")).upper(),
     }
     price_lookup: dict[str, float] = {"SPY": float(spy_df["close"].iloc[-1])}
-    for sym in held_syms | plan_syms:
-        if sym in price_lookup:
-            continue
+
+    def _fetch_price(sym: str) -> tuple[str, float | None]:
         try:
-            df = loader.load_daily_ohlcv(sym, years=1)
-            price_lookup[sym] = float(df["close"].iloc[-1])
+            df = loader.load_daily_ohlcv(sym, years=1, force_refresh=force_refresh)
+            return sym, float(df["close"].iloc[-1])
         except Exception:
-            pass
+            return sym, None
+
+    target_syms = sorted((held_syms | plan_syms) - {"SPY"})
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        for sym, px in pool.map(_fetch_price, target_syms):
+            if px is not None:
+                price_lookup[sym] = px
 
     status = mgr.get_status(
         alloc_cfg=cfg.portfolio_allocation,
@@ -461,6 +484,12 @@ def get_etf_sleeve_status(request: Request):
         market_temperature=market_temp,
     )
     status["market_temperature"] = market_temp
+    status["history_years"] = history_years
+    status["data_start_date"] = str(spy_df.index[0])[:10] if len(spy_df) > 0 else ""
+    status["data_bars"] = int(len(spy_df))
+    status["data_updated_at"] = datetime.now(timezone.utc).isoformat()
+    status["latest_market_date"] = str(spy_df.index[-1])[:10] if len(spy_df) > 0 else ""
+    status["force_refreshed"] = force_refresh
     plan_view, daily_review = mgr.build_plan_and_daily_review(status, price_lookup)
     status["plan"] = plan_view
     status["daily_review"] = daily_review
@@ -546,6 +575,8 @@ def update_etf_sleeve_config(payload: EtfAllocationUpdateRequest, request: Reque
         )
     if payload.active_regime is not None:
         alloc.active_regime = payload.active_regime
+    if payload.market_temp_history_years is not None:
+        alloc.market_temp_history_years = payload.market_temp_history_years
 
     cur_reg = alloc.regimes[alloc.active_regime]
     if payload.defensive_target_pct is not None:

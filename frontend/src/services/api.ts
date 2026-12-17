@@ -232,7 +232,8 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify({ symbol, category }),
     }),
-  getEtfSleeveStatus: () => req<any>('/api/etf-sleeve/status'),
+  getEtfSleeveStatus: (forceRefresh = false) =>
+    req<any>(forceRefresh ? '/api/etf-sleeve/status?force_refresh=true' : '/api/etf-sleeve/status'),
   updateEtfSleeveConfig: (payload: any) =>
     req<any>('/api/etf-sleeve/config', { method: 'PUT', body: JSON.stringify(payload) }),
   submitEtfSleeveOrder: (payload: {

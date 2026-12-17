@@ -236,6 +236,11 @@ def test_us_market_temperature_10y_detrended():
     assert cheap_fear["erp_temp"] < 40.0
     assert "便宜 + 恐慌" in cheap_fear["status_label"]
 
+    # 15-year window support
+    res_15y = compute_us_market_temperature(bull_spy, bull_qqq, low_vix, tnx, tlt, spy_pe=24.0, window_years=15)
+    assert res_15y["window_years"] == 15
+    assert any("15年" in b["value_text"] for b in res_15y["bars"])
+
 
 def test_etf_strategy_modes_abc_and_thermometer_guidance(tmp_path):
     from app.core.etf_sleeve import EtfSleeveManager

@@ -338,28 +338,89 @@ class MarketDataLoader:
             except Exception:
                 pass
 
+    @staticmethod
+    def _fetch_yfinance_daily_since(symbol: str, start_date: str) -> pd.DataFrame | None:
+        try:
+            import yfinance as yf
+
+            df = yf.download(symbol, start=start_date, interval="1d", progress=False, auto_adjust=True)
+            if df is None or df.empty:
+                return None
+            if isinstance(df.columns, pd.MultiIndex):
+                df.columns = [c[0].lower() for c in df.columns]
+            else:
+                df.columns = [str(c).lower() for c in df.columns]
+            df = df[["open", "high", "low", "close", "volume"]].dropna()
+            return df
+        except Exception:
+            return None
+
+    @staticmethod
+    def _merge_incremental_daily(
+        existing_df: pd.DataFrame,
+        delta_df: pd.DataFrame,
+        max_rel_diff: float = 0.005,
+    ) -> pd.DataFrame | None:
+        if existing_df is None or existing_df.empty or delta_df is None or delta_df.empty:
+            return None
+        ex = existing_df.copy()
+        dl = delta_df.copy()
+        if getattr(ex.index, "tz", None) is not None:
+            ex.index = ex.index.tz_localize(None)
+        if getattr(dl.index, "tz", None) is not None:
+            dl.index = dl.index.tz_localize(None)
+
+        common = ex.index.intersection(dl.index)
+        if len(common) > 0:
+            # Check settled overlapping bars (exclude the very last bar if >1 common bar to allow intraday updates)
+            check_idx = common[:-1] if len(common) > 1 else common
+            for ts in check_idx:
+                old_c = float(ex.loc[ts, "close"])
+                new_c = float(dl.loc[ts, "close"])
+                if old_c > 0 and abs(new_c - old_c) / old_c >= max_rel_diff:
+                    return None  # Split or dividend adjustment detected -> trigger full re-fetch
+
+        merged = pd.concat([ex, dl])
+        merged = merged[~merged.index.duplicated(keep="last")].sort_index()
+        return merged
+
     def load_daily_ohlcv(self, symbol: str, years: int = 5, force_refresh: bool = False) -> pd.DataFrame:
         cache_file = self.cache_dir / f"{symbol}_1d_{years}y.parquet"
-        if not force_refresh and cache_file.exists():
-            mtime = datetime.fromtimestamp(cache_file.stat().st_mtime, tz=timezone.utc)
-            if datetime.now(timezone.utc) - mtime < timedelta(hours=12):
-                df = self._safe_read_parquet(cache_file)
-                if df is not None and len(df) >= 1:
-                    return df
+        existing: pd.DataFrame | None = None
+        if cache_file.exists():
+            existing = self._safe_read_parquet(cache_file)
+            if not force_refresh and existing is not None and len(existing) >= 1:
+                mtime = datetime.fromtimestamp(cache_file.stat().st_mtime, tz=timezone.utc)
+                if datetime.now(timezone.utc) - mtime < timedelta(hours=12):
+                    return existing
 
         if self.mode in ("auto", "live"):
+            # Fast incremental append only if local Parquet already covers the requested multi-year span
+            min_full_bars = max(60, int(years * 252 * 0.7)) if years >= 5 else 60
+            if existing is not None and len(existing) >= min_full_bars:
+                last_dt = pd.Timestamp(existing.index[-1])
+                if getattr(last_dt, "tzinfo", None) is not None:
+                    last_dt = last_dt.tz_localize(None)
+                if (pd.Timestamp.utcnow().tz_localize(None) - last_dt).days <= 45:
+                    start_str = (last_dt - timedelta(days=7)).strftime("%Y-%m-%d")
+                    delta = self._fetch_yfinance_daily_since(symbol, start_str)
+                    if delta is not None and len(delta) >= 1:
+                        merged = self._merge_incremental_daily(existing, delta)
+                        if merged is not None:
+                            self.last_source = "yfinance"
+                            self._atomic_write_parquet(merged, cache_file)
+                            return merged
+
             df = self._fetch_yfinance_daily(symbol, years=years)
             if df is not None and len(df) >= 1:
                 self.last_source = "yfinance"
                 self._atomic_write_parquet(df, cache_file)
                 return df
-            if cache_file.exists():
-                cached_df = self._safe_read_parquet(cache_file)
-                if cached_df is not None and len(cached_df) >= 200:
-                    return cached_df
+            if existing is not None and len(existing) >= 200:
+                return existing
 
         self.last_source = "synthetic"
-        df = generate_synthetic_daily_ohlcv(symbol, bars=min(years, 10) * 252)
+        df = generate_synthetic_daily_ohlcv(symbol, bars=min(years, 20) * 252)
         self._atomic_write_parquet(df, cache_file)
         return df
 
