@@ -458,6 +458,8 @@ export const etfStaticApi = {
       price,
       amount_usd: orderVal,
       regime: st.active_regime,
+      broker: 'local_paper',
+      reason: (payload as any).reason || '',
       created_at: new Date().toISOString(),
     };
     st.orders = [...(st.orders || []), order].slice(-100);
@@ -473,6 +475,8 @@ export const etfStaticApi = {
     source: 'pyramid' | 'dca' | 'rebalance';
     tier?: number;
     inject_cashflow?: boolean;
+    reason?: string;
+    source_label?: string;
   }) {
     const snap = await fetchSnapshot();
     const st = loadLocalState(snap);
@@ -486,7 +490,8 @@ export const etfStaticApi = {
       side: payload.side,
       amount_usd: payload.amount_usd,
       bucket_override: payload.bucket,
-    });
+      reason: payload.reason,
+    } as any);
     const st2 = loadLocalState(snap);
     if (payload.source === 'pyramid' && payload.tier !== undefined) {
       st2.plan.pyramid.tiers = (st2.plan.pyramid.tiers || []).map((t: any) =>
@@ -498,5 +503,25 @@ export const etfStaticApi = {
       saveLocalState(st2);
     }
     return { order: res.order, status: buildStatusView(snap, st2) };
+  },
+
+  async resetEtfLedger() {
+    const snap = await fetchSnapshot();
+    const st = loadLocalState(snap);
+    st.positions = {};
+    st.cash = st.etf_sleeve_capital_usd;
+    st.orders = [];
+    saveLocalState(st);
+    return { reset: true, status: buildStatusView(snap, st) };
+  },
+
+  async autoExecuteEtf(_payload?: {
+    sync_to_alpaca?: boolean;
+    sides?: ('buy' | 'sell')[];
+    reset_ledger_first?: boolean;
+  }) {
+    const snap = await fetchSnapshot();
+    const st = loadLocalState(snap);
+    return { executed: [], skipped: [], status: buildStatusView(snap, st) };
   },
 };

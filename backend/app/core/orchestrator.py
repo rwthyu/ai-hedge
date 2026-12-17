@@ -11,7 +11,7 @@ from app.core.alpaca_broker import BrokerError, TradingBroker
 from app.core.config_manager import ConfigManager
 from app.core.data_loader import MarketDataLoader, evaluate_liquidity_filter
 from app.core.indicators import build_technical_snapshot
-from app.core.intraday_timing import detect_intraday_entry_signal
+from app.core.intraday_timing import detect_intraday_entry_signal, evaluate_position_lifecycle
 from app.core.pattern_matcher import find_similar_patterns, run_walk_forward_backtest
 from app.core.rule_engine import evaluate_position_rules
 from app.schemas.models import (
@@ -278,3 +278,154 @@ class QuantOrchestrator:
         )
         self.db.save_backtest_result(result.run_at, result.model_dump())
         return result
+
+    def run_position_lifecycle_check(self, cfg: StrategyConfigModel | None = None) -> dict:
+        """
+        Reconcile with Alpaca (when connected) and evaluate 3-stage Stop-Loss / Take-Profit
+        lifecycle (+1R breakeven, +2R 50% scale-out + Chandelier trailing stop, dead-money & earnings exit)
+        for all active filled positions.
+        """
+        cfg = cfg or self.config_manager.load()
+        reconcile_summary: dict = {"synced": False, "broker": "local_paper"}
+        errors: list[str] = []
+
+        if self.broker.use_alpaca:
+            try:
+                reconcile_summary = self.broker.reconcile_with_alpaca()
+            except Exception as exc:
+                errors.append(f"reconcile: {exc}")
+                reconcile_summary = {"synced": False, "broker": "alpaca", "error": str(exc)}
+
+        risk_status = self.broker.get_risk_status(cfg.risk_execution)
+        positions = [p for p in self.broker.list_positions() if p.order_status == "filled" and p.qty > 0]
+        executed_actions: list[dict] = []
+        atr_by_symbol: dict[str, float] = {}
+
+        if positions:
+            benchmark_df = self.data_loader.load_daily_ohlcv(cfg.universe.benchmark)
+            for pos in positions:
+                try:
+                    df_p = self.data_loader.load_daily_ohlcv(pos.symbol)
+                    meta_p = self.data_loader.load_metadata(pos.symbol, pos.asset_type, df_p)
+                    snap_p = build_technical_snapshot(
+                        pos.symbol,
+                        df_p,
+                        cfg.indicator_filters,
+                        benchmark_df=benchmark_df,
+                        atr_period=cfg.intraday_timing.atr_period,
+                    )
+                    atr_by_symbol[pos.symbol] = snap_p.atr14
+                    live_price = (
+                        pos.current_price
+                        if (self.broker.use_alpaca and pos.current_price > 0)
+                        else snap_p.close
+                    )
+                    rule_eval = evaluate_position_rules(
+                        symbol=pos.symbol,
+                        daily_df=df_p,
+                        technical=snap_p,
+                        rules_cfg=cfg.dynamic_rules,
+                        position=pos,
+                        account_equity=risk_status.equity,
+                        max_position_pct=cfg.risk_execution.max_position_pct,
+                    )
+                    ma50_val = float(df_p["close"].astype(float).rolling(50, min_periods=1).mean().iloc[-1])
+                    lc = evaluate_position_lifecycle(
+                        pos=pos,
+                        current_price=live_price,
+                        daily_atr=snap_p.atr14,
+                        metadata=meta_p,
+                        timing_cfg=cfg.intraday_timing,
+                        extend_hold_active=rule_eval.extend_hold_active,
+                        ma20=snap_p.ma20,
+                        ma50=ma50_val,
+                    )
+                    updated_pos = lc["position"]
+                    updated_pos.pullback_report = rule_eval.pullback_report
+                    # Keep prior stop price on DB save so update_position_stop detects upward ratchet cleanly
+                    updated_pos.current_stop_price = pos.current_stop_price
+                    self.db.save_position(updated_pos.model_dump())
+
+                    for act in lc["actions"]:
+                        atype = act.get("action")
+                        if atype == "close_all":
+                            ord_rec = self.broker.close_position(
+                                pos.symbol,
+                                qty=pos.qty,
+                                reason=act["reason"],
+                                stop_order_type=cfg.risk_execution.stop_order_type,
+                            )
+                            executed_actions.append(
+                                {
+                                    "symbol": pos.symbol,
+                                    "action": "close_all",
+                                    "qty": pos.qty,
+                                    "reason": act["reason"],
+                                    "order_id": ord_rec.id,
+                                }
+                            )
+                            break
+                        elif atype == "scale_out":
+                            ord_rec = self.broker.close_position(
+                                pos.symbol,
+                                qty=int(act["qty"]),
+                                reason=act["reason"],
+                                stop_order_type=cfg.risk_execution.stop_order_type,
+                            )
+                            executed_actions.append(
+                                {
+                                    "symbol": pos.symbol,
+                                    "action": "scale_out",
+                                    "qty": int(act["qty"]),
+                                    "reason": act["reason"],
+                                    "order_id": ord_rec.id,
+                                }
+                            )
+                        elif atype == "update_stop":
+                            ord_rec = self.broker.update_position_stop(
+                                pos.symbol,
+                                float(act["stop_price"]),
+                                cfg.risk_execution,
+                                reason=act["reason"],
+                            )
+                            if ord_rec is not None:
+                                executed_actions.append(
+                                    {
+                                        "symbol": pos.symbol,
+                                        "action": "update_stop",
+                                        "stop_price": float(act["stop_price"]),
+                                        "reason": act["reason"],
+                                        "order_id": ord_rec.id,
+                                    }
+                                )
+                except Exception as exc:
+                    errors.append(f"{pos.symbol}: {exc}")
+
+        if risk_status.circuit_breaker_level == "level2_drawdown_tighten" and atr_by_symbol:
+            try:
+                tight_orders = self.broker.enforce_level2_stop_tightening(
+                    cfg.risk_execution, atr_by_symbol
+                )
+                for to in tight_orders:
+                    executed_actions.append(
+                        {
+                            "symbol": to.symbol,
+                            "action": "level2_stop_tighten",
+                            "stop_price": to.stop_price,
+                            "reason": to.reason,
+                            "order_id": to.id,
+                        }
+                    )
+            except Exception as exc:
+                errors.append(f"level2_tighten: {exc}")
+
+        summary = {
+            "checked_at": datetime.now(timezone.utc).isoformat(),
+            "broker": risk_status.broker,
+            "positions_checked": len(positions),
+            "reconcile": reconcile_summary,
+            "executed_actions": executed_actions,
+            "errors": errors,
+        }
+        self.db.save_kv("last_lifecycle_check", summary)
+        return summary

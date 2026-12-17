@@ -107,6 +107,8 @@ class IntradayTimingConfig(BaseModel):
     max_hold_days: int = Field(30, ge=5, le=120)
     earnings_exit_days_before: int = Field(1, ge=0, le=10)
     earnings_protect_min_r: float = Field(2.0, ge=0.5, le=10.0)
+    trend_breakeven_trigger_r: float = Field(2.0, ge=0.5, le=5.0)
+    trend_exit_on_ma20_cross_50: bool = True
 
 
 class RiskExecutionConfig(BaseModel):
@@ -432,7 +434,7 @@ class IntradaySignal(BaseModel):
     run_id: str = ""
     symbol: str
     asset_type: Literal["stock", "etf"]
-    timeframe: Literal["15m", "30m", "1H"]
+    timeframe: Literal["15m", "30m", "1H", "1D"]
     detected_at: str
     signal_type: Literal["pullback_ema", "breakout_vwap", "watch_only"]
     entry_price: float
@@ -447,6 +449,7 @@ class IntradaySignal(BaseModel):
     win_rate_10d: float
     status: Literal["pending_approval", "approved", "rejected", "executed", "expired"] = "pending_approval"
     notes: str = ""
+    strategy_style: Literal["swing_3stage", "monthly_macd_trend"] = "swing_3stage"
 
 
 class PositionState(BaseModel):
@@ -468,6 +471,10 @@ class PositionState(BaseModel):
     hold_days: int = 0
     extend_hold_active: bool = False
     pullback_report: PullbackProbabilityReport | None = None
+    broker_entry_order_id: str | None = None
+    broker_stop_order_id: str | None = None
+    order_status: str = "filled"
+    strategy_style: Literal["swing_3stage", "monthly_macd_trend"] = "swing_3stage"
 
 
 class OrderRecord(BaseModel):
@@ -482,6 +489,7 @@ class OrderRecord(BaseModel):
     broker: str
     created_at: str
     reason: str = ""
+    broker_order_id: str | None = None
 
 
 class AccountRiskStatus(BaseModel):

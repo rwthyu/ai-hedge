@@ -7,6 +7,7 @@ from typing import Literal
 
 import httpx
 
+from app.core.etf_sleeve import DEFENSIVE_ETFS, EQUITY_BROAD_ETFS
 from app.schemas.models import (
     AccountRiskStatus,
     OrderRecord,
@@ -14,6 +15,8 @@ from app.schemas.models import (
     RiskExecutionConfig,
 )
 from app.storage.database import StorageDB
+
+_KNOWN_ETF_SYMBOLS = set(DEFENSIVE_ETFS.keys()) | set(EQUITY_BROAD_ETFS.keys())
 
 
 class BrokerError(RuntimeError):
@@ -23,18 +26,28 @@ class BrokerError(RuntimeError):
 class TradingBroker:
     """
     Unified Paper/Live Broker wrapper:
-    - Uses Alpaca REST API when ALPACA_API_KEY + ALPACA_SECRET_KEY are set.
+    - Uses Alpaca REST API when ALPACA_API_KEY + ALPACA_SECRET_KEY are set (unless use_alpaca=False).
     - Falls back cleanly to LocalPaperBroker backed by SQLite when no keys are configured.
-    - Enforces startup reconciliation, duplicate-order protection, Stop-Market stops,
-      and two-tier drawdown circuit breakers.
+    - Enforces startup & periodic reconciliation, duplicate-order protection, Stop-Market/Limit stops,
+      real close/scale-out order routing, and two-tier drawdown circuit breakers.
     """
 
-    def __init__(self, db: StorageDB, initial_cash: float = 100_000.0) -> None:
+    def __init__(
+        self,
+        db: StorageDB,
+        initial_cash: float = 100_000.0,
+        use_alpaca: bool | None = None,
+    ) -> None:
         self.db = db
         self.api_key = os.getenv("ALPACA_API_KEY", "").strip()
         self.secret_key = os.getenv("ALPACA_SECRET_KEY", "").strip()
         self.paper = os.getenv("ALPACA_PAPER", "true").lower() != "false"
-        self.use_alpaca = bool(self.api_key and self.secret_key)
+        if use_alpaca is False:
+            self.use_alpaca = False
+        elif use_alpaca is True:
+            self.use_alpaca = True
+        else:
+            self.use_alpaca = bool(self.api_key and self.secret_key)
         self.base_url = (
             "https://paper-api.alpaca.markets" if self.paper else "https://api.alpaca.markets"
         )
@@ -57,6 +70,127 @@ class TradingBroker:
             "APCA-API-SECRET-KEY": self.secret_key,
             "Content-Type": "application/json",
         }
+
+    def _alpaca_request(
+        self,
+        method: str,
+        path: str,
+        *,
+        json_body: dict | None = None,
+        params: dict | None = None,
+        timeout: float = 10.0,
+    ) -> httpx.Response:
+        return httpx.request(
+            method,
+            f"{self.base_url}{path}",
+            headers=self._alpaca_headers(),
+            json=json_body,
+            params=params,
+            timeout=timeout,
+        )
+
+    def get_market_clock(self) -> dict | None:
+        if not self.use_alpaca:
+            return None
+        try:
+            resp = self._alpaca_request("GET", "/v2/clock", timeout=5.0)
+            if resp.status_code == 200:
+                return resp.json()
+        except Exception:
+            pass
+        return None
+
+    @staticmethod
+    def _extract_alpaca_error(resp: httpx.Response) -> str:
+        try:
+            data = resp.json()
+            if isinstance(data, dict) and data.get("message"):
+                return str(data["message"])
+        except Exception:
+            pass
+        return f"HTTP {resp.status_code}: {resp.text[:200]}"
+
+    def _cancel_open_orders_for_symbol(self, symbol: str, side: str | None = None) -> list[str]:
+        if not self.use_alpaca:
+            return []
+        sym = symbol.strip().upper()
+        canceled: list[str] = []
+        resp = self._alpaca_request(
+            "GET",
+            "/v2/orders",
+            params={"status": "open", "symbols": sym},
+            timeout=8.0,
+        )
+        if resp.status_code != 200:
+            return canceled
+        for o in resp.json() or []:
+            if str(o.get("symbol", "")).upper() != sym:
+                continue
+            if side and str(o.get("side", "")).lower() != side.lower():
+                continue
+            oid = o.get("id")
+            if not oid:
+                continue
+            try:
+                del_resp = self._alpaca_request("DELETE", f"/v2/orders/{oid}", timeout=8.0)
+                if del_resp.status_code in (200, 204, 404, 422):
+                    canceled.append(str(oid))
+            except Exception:
+                pass
+        return canceled
+
+    def _place_or_replace_stop_order(
+        self,
+        symbol: str,
+        qty: int,
+        stop_price: float,
+        stop_order_type: str = "stop_market",
+        existing_stop_id: str | None = None,
+    ) -> str | None:
+        if not self.use_alpaca or qty <= 0:
+            return existing_stop_id
+
+        sym = symbol.strip().upper()
+        rounded_stop = round(stop_price, 2)
+        is_stop_limit = stop_order_type == "stop_limit"
+        limit_stop = round(rounded_stop * 0.995, 2)
+
+        if existing_stop_id:
+            patch_body: dict[str, str] = {
+                "qty": str(qty),
+                "stop_price": str(rounded_stop),
+            }
+            if is_stop_limit:
+                patch_body["limit_price"] = str(limit_stop)
+            try:
+                patch_resp = self._alpaca_request(
+                    "PATCH",
+                    f"/v2/orders/{existing_stop_id}",
+                    json_body=patch_body,
+                    timeout=10.0,
+                )
+                if patch_resp.status_code == 200:
+                    return str(patch_resp.json().get("id") or existing_stop_id)
+            except Exception:
+                pass
+
+        # Fallback: cancel existing open sell orders so shares are unlocked, then submit fresh GTC stop
+        self._cancel_open_orders_for_symbol(sym, side="sell")
+        post_body: dict[str, str] = {
+            "symbol": sym,
+            "qty": str(qty),
+            "side": "sell",
+            "time_in_force": "gtc",
+            "type": "stop_limit" if is_stop_limit else "stop",
+            "stop_price": str(rounded_stop),
+        }
+        if is_stop_limit:
+            post_body["limit_price"] = str(limit_stop)
+
+        resp = self._alpaca_request("POST", "/v2/orders", json_body=post_body, timeout=10.0)
+        if resp.status_code >= 400:
+            raise BrokerError(f"Alpaca 止损单更新失败: {self._extract_alpaca_error(resp)}")
+        return resp.json().get("id")
 
     def set_manual_halt(self, halted: bool) -> dict:
         acct = self.db.load_kv("paper_account") or {}
@@ -95,7 +229,7 @@ class TradingBroker:
 
         if self.use_alpaca:
             try:
-                resp = httpx.get(f"{self.base_url}/v2/account", headers=self._alpaca_headers(), timeout=8.0)
+                resp = self._alpaca_request("GET", "/v2/account", timeout=8.0)
                 if resp.status_code == 200:
                     data = resp.json()
                     equity = float(data["equity"])
@@ -184,6 +318,54 @@ class TradingBroker:
             return "level1_daily_freeze"
         return "normal"
 
+    def update_position_stop(
+        self,
+        symbol: str,
+        new_stop_price: float,
+        risk_cfg: RiskExecutionConfig,
+        reason: str = "Stop update",
+    ) -> OrderRecord | None:
+        """Ratchet a position's protective stop upward in both local DB and Alpaca."""
+        sym = symbol.strip().upper()
+        existing = self.db.get_position(sym)
+        if not existing:
+            return None
+        pos = PositionState.model_validate(existing)
+        tightened = round(new_stop_price, 2)
+        if tightened <= pos.current_stop_price + 1e-6:
+            return None
+
+        broker_stop_id = pos.broker_stop_order_id
+        if self.use_alpaca and pos.order_status == "filled":
+            broker_stop_id = self._place_or_replace_stop_order(
+                symbol=sym,
+                qty=pos.qty,
+                stop_price=tightened,
+                stop_order_type=risk_cfg.stop_order_type,
+                existing_stop_id=pos.broker_stop_order_id,
+            )
+
+        pos.current_stop_price = tightened
+        pos.broker_stop_order_id = broker_stop_id
+        self.db.save_position(pos.model_dump())
+
+        order_status = "accepted_stop_tightened" if "熔断" in reason else "accepted_stop_updated"
+        ord_rec = OrderRecord(
+            id=f"stp-{uuid.uuid4().hex[:10]}",
+            symbol=sym,
+            side="sell",
+            order_type=risk_cfg.stop_order_type,
+            qty=pos.qty,
+            stop_price=tightened,
+            status=order_status,
+            broker="alpaca" if self.use_alpaca else "local_paper",
+            created_at=datetime.now(timezone.utc).isoformat(),
+            reason=reason,
+            broker_order_id=broker_stop_id,
+        )
+        self.db.save_order(ord_rec.model_dump())
+        return ord_rec
+
     def enforce_level2_stop_tightening(
         self,
         risk_cfg: RiskExecutionConfig,
@@ -199,22 +381,14 @@ class TradingBroker:
             atr = atr_by_symbol.get(pos.symbol, pos.one_r)
             tightened = round(max(pos.current_stop_price, pos.current_price - risk_cfg.drawdown_tighten_atr_mult * atr), 2)
             if tightened > pos.current_stop_price:
-                pos.current_stop_price = tightened
-                self.db.save_position(pos.model_dump())
-                ord_rec = OrderRecord(
-                    id=f"ord-{uuid.uuid4().hex[:10]}",
+                ord_rec = self.update_position_stop(
                     symbol=pos.symbol,
-                    side="sell",
-                    order_type=risk_cfg.stop_order_type,
-                    qty=pos.qty,
-                    stop_price=tightened,
-                    status="accepted_stop_tightened",
-                    broker=status.broker,
-                    created_at=datetime.now(timezone.utc).isoformat(),
+                    new_stop_price=tightened,
+                    risk_cfg=risk_cfg,
                     reason=f"二级回撤熔断触发，止损收紧至 {risk_cfg.drawdown_tighten_atr_mult}×ATR (${tightened:.2f})",
                 )
-                self.db.save_order(ord_rec.model_dump())
-                updated_orders.append(ord_rec)
+                if ord_rec is not None:
+                    updated_orders.append(ord_rec)
         return updated_orders
 
     def submit_entry_order(
@@ -227,6 +401,7 @@ class TradingBroker:
         risk_cfg: RiskExecutionConfig,
         allow_pyramid_add: bool = False,
         reason: str = "Intraday entry signal",
+        strategy_style: Literal["swing_3stage", "monthly_macd_trend"] = "swing_3stage",
     ) -> tuple[OrderRecord, PositionState]:
         """Submit limit entry + protective Stop-Market order with reconciliation & circuit breaker checks."""
         if qty <= 0:
@@ -264,6 +439,86 @@ class TradingBroker:
             raise BrokerError(f"可用现金不足：需 ${cost:,.2f}，可用 ${float(acct.get('cash', 0.0)):,.2f}")
 
         now = datetime.now(timezone.utc).isoformat()
+        safe_stop = round(min(stop_price, limit_price - 0.01), 2)
+        entry_order_id: str | None = None
+        stop_leg_id: str | None = None
+        entry_status = "filled_paper"
+        stop_status = "active_stop"
+        pos_order_status = "filled"
+
+        if self.use_alpaca:
+            try:
+                if allow_pyramid_add and existing:
+                    resp = self._alpaca_request(
+                        "POST",
+                        "/v2/orders",
+                        json_body={
+                            "symbol": symbol,
+                            "qty": str(qty),
+                            "side": "buy",
+                            "type": "limit",
+                            "limit_price": str(round(limit_price, 2)),
+                            "time_in_force": "day",
+                        },
+                        timeout=10.0,
+                    )
+                    if resp.status_code >= 400:
+                        raise BrokerError(self._extract_alpaca_error(resp))
+                    data = resp.json()
+                    entry_order_id = data.get("id")
+                    entry_status = str(data.get("status") or "accepted")
+                    pos_order_status = "filled" if entry_status == "filled" else "pending_entry"
+                    prev_pos = PositionState.model_validate(existing)
+                    stop_leg_id = prev_pos.broker_stop_order_id
+                    if prev_pos.order_status == "filled":
+                        try:
+                            stop_leg_id = self._place_or_replace_stop_order(
+                                symbol=symbol,
+                                qty=prev_pos.qty + qty,
+                                stop_price=max(prev_pos.current_stop_price, safe_stop),
+                                stop_order_type=risk_cfg.stop_order_type,
+                                existing_stop_id=prev_pos.broker_stop_order_id,
+                            )
+                        except Exception:
+                            pass
+                else:
+                    stop_loss_payload: dict[str, str] = {"stop_price": str(safe_stop)}
+                    if risk_cfg.stop_order_type == "stop_limit":
+                        stop_loss_payload["limit_price"] = str(round(safe_stop * 0.995, 2))
+                    resp = self._alpaca_request(
+                        "POST",
+                        "/v2/orders",
+                        json_body={
+                            "symbol": symbol,
+                            "qty": str(qty),
+                            "side": "buy",
+                            "type": "limit",
+                            "limit_price": str(round(limit_price, 2)),
+                            "time_in_force": "day",
+                            "order_class": "oto",
+                            "stop_loss": stop_loss_payload,
+                        },
+                        timeout=10.0,
+                    )
+                    if resp.status_code >= 400:
+                        raise BrokerError(self._extract_alpaca_error(resp))
+                    data = resp.json()
+                    entry_order_id = data.get("id")
+                    entry_status = str(data.get("status") or "accepted")
+                    pos_order_status = "filled" if entry_status == "filled" else "pending_entry"
+                    for leg in data.get("legs") or []:
+                        if str(leg.get("side", "")).lower() == "sell":
+                            stop_leg_id = leg.get("id")
+                            break
+                    stop_status = "active_stop" if entry_status == "filled" else "held_oto_stop"
+            except BrokerError:
+                raise
+            except Exception as exc:
+                raise BrokerError(f"Alpaca 下单失败: {exc}") from exc
+        else:
+            acct["cash"] = round(float(acct.get("cash", 100_000.0)) - cost, 2)
+            self.db.save_kv("paper_account", acct)
+
         order = OrderRecord(
             id=f"ord-{uuid.uuid4().hex[:10]}",
             symbol=symbol,
@@ -271,49 +526,28 @@ class TradingBroker:
             order_type="limit",
             qty=qty,
             limit_price=round(limit_price, 2),
-            stop_price=round(stop_price, 2),
-            status="filled_paper",
+            stop_price=safe_stop,
+            status=entry_status,
             broker="alpaca" if self.use_alpaca else "local_paper",
             created_at=now,
             reason=reason,
+            broker_order_id=entry_order_id,
         )
 
-        # Also record protective Stop-Market order
+        # Also record protective Stop-Market/Limit order
         stop_order = OrderRecord(
             id=f"stp-{uuid.uuid4().hex[:10]}",
             symbol=symbol,
             side="sell",
             order_type=risk_cfg.stop_order_type,
             qty=(existing["qty"] + qty) if existing else qty,
-            stop_price=round(stop_price, 2),
-            status="active_stop",
+            stop_price=safe_stop,
+            status=stop_status,
             broker=order.broker,
             created_at=now,
             reason=f"保护性 {risk_cfg.stop_order_type} 止损单",
+            broker_order_id=stop_leg_id,
         )
-
-        if self.use_alpaca:
-            try:
-                httpx.post(
-                    f"{self.base_url}/v2/orders",
-                    headers=self._alpaca_headers(),
-                    json={
-                        "symbol": symbol,
-                        "qty": str(qty),
-                        "side": "buy",
-                        "type": "limit",
-                        "limit_price": str(round(limit_price, 2)),
-                        "time_in_force": "day",
-                        "order_class": "oto",
-                        "stop_loss": {"stop_price": str(round(stop_price, 2))},
-                    },
-                    timeout=10.0,
-                ).raise_for_status()
-            except Exception as exc:
-                raise BrokerError(f"Alpaca 下单失败: {exc}") from exc
-        else:
-            acct["cash"] = round(float(acct.get("cash", 100_000.0)) - cost, 2)
-            self.db.save_kv("paper_account", acct)
 
         if existing:
             prev = PositionState.model_validate(existing)
@@ -324,12 +558,15 @@ class TradingBroker:
                     "qty": new_qty,
                     "avg_entry_price": new_avg,
                     "current_price": limit_price,
-                    "current_stop_price": max(prev.current_stop_price, stop_price),
+                    "current_stop_price": max(prev.current_stop_price, safe_stop),
                     "adds_count": prev.adds_count + 1,
+                    "broker_entry_order_id": entry_order_id or prev.broker_entry_order_id,
+                    "broker_stop_order_id": stop_leg_id or prev.broker_stop_order_id,
+                    "order_status": pos_order_status,
                 }
             )
         else:
-            one_r = round(max(limit_price - stop_price, 0.01), 4)
+            one_r = round(max(limit_price - safe_stop, 0.01), 4)
             pos = PositionState(
                 symbol=symbol,
                 asset_type=asset_type,
@@ -337,8 +574,8 @@ class TradingBroker:
                 base_qty=qty,
                 avg_entry_price=round(limit_price, 4),
                 current_price=round(limit_price, 4),
-                initial_stop_price=round(stop_price, 4),
-                current_stop_price=round(stop_price, 4),
+                initial_stop_price=round(safe_stop, 4),
+                current_stop_price=round(safe_stop, 4),
                 one_r=one_r,
                 unrealized_pnl=0.0,
                 unrealized_r=0.0,
@@ -347,6 +584,10 @@ class TradingBroker:
                 highest_price_since_entry=round(limit_price, 4),
                 entry_date=now[:10],
                 hold_days=0,
+                broker_entry_order_id=entry_order_id,
+                broker_stop_order_id=stop_leg_id,
+                order_status=pos_order_status,
+                strategy_style=strategy_style,
             )
 
         self.db.save_position(pos.model_dump())
@@ -354,38 +595,100 @@ class TradingBroker:
         self.db.save_order(stop_order.model_dump())
         return order, pos
 
-    def close_position(self, symbol: str, qty: int | None = None, reason: str = "Manual/Rule exit") -> OrderRecord:
-        existing = self.db.get_position(symbol)
+    def close_position(
+        self,
+        symbol: str,
+        qty: int | None = None,
+        reason: str = "Manual/Rule exit",
+        stop_order_type: str = "stop_market",
+    ) -> OrderRecord:
+        sym = symbol.strip().upper()
+        existing = self.db.get_position(sym)
         if not existing:
-            raise BrokerError(f"未找到持仓 {symbol}")
+            raise BrokerError(f"未找到持仓 {sym}")
         pos = PositionState.model_validate(existing)
         sell_qty = pos.qty if (qty is None or qty >= pos.qty) else qty
         if sell_qty <= 0:
             raise BrokerError("平仓股数必须大于 0")
 
-        proceeds = sell_qty * pos.current_price
-        if not self.use_alpaca:
+        broker_order_id: str | None = None
+        order_status = "filled_paper"
+
+        if self.use_alpaca:
+            try:
+                # 1. Cancel resting sell/stop orders so shares are unlocked before closing
+                self._cancel_open_orders_for_symbol(sym, side="sell")
+
+                if sell_qty >= pos.qty:
+                    if pos.order_status == "pending_entry":
+                        self._cancel_open_orders_for_symbol(sym, side="buy")
+                    resp = self._alpaca_request("DELETE", f"/v2/positions/{sym}", timeout=10.0)
+                    if resp.status_code == 404:
+                        order_status = "already_closed_on_broker"
+                    elif resp.status_code >= 400:
+                        raise BrokerError(self._extract_alpaca_error(resp))
+                    else:
+                        data = resp.json() if resp.text else {}
+                        broker_order_id = data.get("id")
+                        order_status = str(data.get("status") or "accepted")
+                else:
+                    resp = self._alpaca_request(
+                        "POST",
+                        "/v2/orders",
+                        json_body={
+                            "symbol": sym,
+                            "qty": str(sell_qty),
+                            "side": "sell",
+                            "type": "market",
+                            "time_in_force": "day",
+                        },
+                        timeout=10.0,
+                    )
+                    if resp.status_code >= 400:
+                        raise BrokerError(self._extract_alpaca_error(resp))
+                    data = resp.json()
+                    broker_order_id = data.get("id")
+                    order_status = str(data.get("status") or "accepted")
+                    rem_qty = pos.qty - sell_qty
+                    try:
+                        new_stop_id = self._place_or_replace_stop_order(
+                            symbol=sym,
+                            qty=rem_qty,
+                            stop_price=pos.current_stop_price,
+                            stop_order_type=stop_order_type,
+                            existing_stop_id=None,
+                        )
+                        pos.broker_stop_order_id = new_stop_id
+                    except Exception:
+                        pos.broker_stop_order_id = None
+            except BrokerError:
+                raise
+            except Exception as exc:
+                raise BrokerError(f"Alpaca 平仓失败: {exc}") from exc
+        else:
+            proceeds = sell_qty * pos.current_price
             acct = self.db.load_kv("paper_account") or {"cash": 100_000.0}
             acct["cash"] = round(float(acct.get("cash", 0.0)) + proceeds, 2)
             self.db.save_kv("paper_account", acct)
 
         if sell_qty >= pos.qty:
-            self.db.delete_position(symbol)
+            self.db.delete_position(sym)
         else:
             pos.qty -= sell_qty
             self.db.save_position(pos.model_dump())
 
         order = OrderRecord(
             id=f"ord-{uuid.uuid4().hex[:10]}",
-            symbol=symbol,
+            symbol=sym,
             side="sell",
             order_type="market",
             qty=sell_qty,
             limit_price=round(pos.current_price, 2),
-            status="filled_paper",
+            status=order_status,
             broker="alpaca" if self.use_alpaca else "local_paper",
             created_at=datetime.now(timezone.utc).isoformat(),
             reason=reason,
+            broker_order_id=broker_order_id,
         )
         self.db.save_order(order.model_dump())
         return order
@@ -395,3 +698,224 @@ class TradingBroker:
         for pos in self.list_positions():
             orders.append(self.close_position(pos.symbol, qty=pos.qty, reason=reason))
         return orders
+
+    def reconcile_with_alpaca(self) -> dict:
+        """Synchronize local SQLite positions, orders, and ETF sleeve prices against live Alpaca Paper state."""
+        if not self.use_alpaca:
+            return {"synced": False, "broker": "local_paper", "reason": "当前为本地模拟盘模式"}
+
+        try:
+            pos_resp = self._alpaca_request("GET", "/v2/positions", timeout=10.0)
+            if pos_resp.status_code >= 400:
+                raise BrokerError(self._extract_alpaca_error(pos_resp))
+            alpaca_positions = pos_resp.json() or []
+
+            open_resp = self._alpaca_request(
+                "GET", "/v2/orders", params={"status": "open", "nested": "true"}, timeout=10.0
+            )
+            open_orders = (open_resp.json() or []) if open_resp.status_code == 200 else []
+
+            all_resp = self._alpaca_request(
+                "GET", "/v2/orders", params={"status": "all", "limit": 50}, timeout=10.0
+            )
+            recent_orders = (all_resp.json() or []) if all_resp.status_code == 200 else []
+        except BrokerError:
+            raise
+        except Exception as exc:
+            raise BrokerError(f"Alpaca 对账请求失败: {exc}") from exc
+
+        alpaca_pos_map = {str(p.get("symbol", "")).upper(): p for p in alpaca_positions}
+        open_sell_stops: dict[str, dict] = {}
+        open_buys: dict[str, dict] = {}
+
+        def _collect_open_order(o: dict) -> None:
+            sym_o = str(o.get("symbol", "")).upper()
+            side_o = str(o.get("side", "")).lower()
+            otype = str(o.get("type", "")).lower()
+            if side_o == "sell" and "stop" in otype:
+                open_sell_stops[sym_o] = o
+            elif side_o == "buy":
+                open_buys[sym_o] = o
+            for leg in o.get("legs") or []:
+                _collect_open_order(leg)
+
+        for o in open_orders:
+            _collect_open_order(o)
+
+        recent_orders_by_id = {str(o["id"]): o for o in recent_orders if o.get("id")}
+
+        # Update local order statuses from Alpaca's authoritative order log
+        updated_orders = 0
+        for local_ord in self.db.list_orders(limit=50):
+            bid = local_ord.get("broker_order_id")
+            if bid and bid in recent_orders_by_id:
+                remote_status = str(recent_orders_by_id[bid].get("status") or local_ord["status"])
+                if remote_status != local_ord["status"]:
+                    local_ord["status"] = remote_status
+                    self.db.save_order(local_ord)
+                    updated_orders += 1
+
+        etf_state = self.db.load_kv("etf_sleeve_state") or {}
+        etf_positions = etf_state.get("positions") or {}
+        etf_symbols = {str(k).upper() for k in etf_positions.keys()}
+
+        added: list[str] = []
+        updated: list[str] = []
+        closed: list[str] = []
+        today_dt = datetime.now(timezone.utc).date()
+
+        # Reconcile existing local stock swing positions
+        for pos in self.list_positions():
+            sym = pos.symbol.upper()
+            if sym in alpaca_pos_map:
+                ap = alpaca_pos_map[sym]
+                qty_val = int(float(ap.get("qty", pos.qty)))
+                avg_p = round(float(ap.get("avg_entry_price", pos.avg_entry_price)), 4)
+                cur_p = round(float(ap.get("current_price", pos.current_price)), 4)
+                upl = round(float(ap.get("unrealized_pl", (cur_p - avg_p) * qty_val)), 2)
+                pos.qty = qty_val
+                pos.avg_entry_price = avg_p
+                pos.current_price = cur_p
+                pos.unrealized_pnl = upl
+                pos.unrealized_r = round((cur_p - avg_p) / max(pos.one_r, 0.01), 3)
+                pos.highest_price_since_entry = round(max(pos.highest_price_since_entry, cur_p), 4)
+                pos.order_status = "filled"
+                try:
+                    ed = datetime.strptime(pos.entry_date[:10], "%Y-%m-%d").date()
+                    pos.hold_days = max(0, (today_dt - ed).days)
+                except Exception:
+                    pass
+                if sym in open_sell_stops:
+                    st = open_sell_stops[sym]
+                    pos.broker_stop_order_id = st.get("id")
+                    if st.get("stop_price") is not None:
+                        pos.current_stop_price = round(float(st["stop_price"]), 4)
+                self.db.save_position(pos.model_dump())
+                updated.append(sym)
+            else:
+                if sym in open_buys:
+                    if pos.order_status != "pending_entry":
+                        pos.order_status = "pending_entry"
+                        self.db.save_position(pos.model_dump())
+                    continue
+                # Closed/stopped out on Alpaca or entry expired
+                self.db.delete_position(sym)
+                rec = OrderRecord(
+                    id=f"rec-{uuid.uuid4().hex[:10]}",
+                    symbol=sym,
+                    side="sell",
+                    order_type="market",
+                    qty=pos.qty,
+                    limit_price=round(pos.current_price, 2),
+                    status="reconciled_closed",
+                    broker="alpaca",
+                    created_at=datetime.now(timezone.utc).isoformat(),
+                    reason="Alpaca 对账同步：仓位已在券商端平仓或触发止损",
+                )
+                self.db.save_order(rec.model_dump())
+                closed.append(sym)
+
+        # Import Alpaca positions that are not tracked in local stock DB or ETF sleeve
+        local_syms = {p.symbol.upper() for p in self.list_positions()}
+        for sym, ap in alpaca_pos_map.items():
+            if sym in local_syms or sym in etf_symbols:
+                continue
+            qty_val = int(float(ap.get("qty", 0)))
+            if qty_val <= 0:
+                continue
+            avg_p = round(float(ap.get("avg_entry_price", 0.0)), 4)
+            cur_p = round(float(ap.get("current_price", avg_p)), 4)
+            upl = round(float(ap.get("unrealized_pl", (cur_p - avg_p) * qty_val)), 2)
+            st = open_sell_stops.get(sym)
+            stop_p = round(float(st["stop_price"]), 4) if (st and st.get("stop_price") is not None) else round(avg_p * 0.95, 2)
+            one_r = round(max(avg_p - stop_p, 0.01), 4)
+            asset_type: Literal["stock", "etf"] = "etf" if sym in _KNOWN_ETF_SYMBOLS else "stock"
+            new_pos = PositionState(
+                symbol=sym,
+                asset_type=asset_type,
+                qty=qty_val,
+                base_qty=qty_val,
+                avg_entry_price=avg_p,
+                current_price=cur_p,
+                initial_stop_price=stop_p,
+                current_stop_price=stop_p,
+                one_r=one_r,
+                unrealized_pnl=upl,
+                unrealized_r=round((cur_p - avg_p) / max(one_r, 0.01), 3),
+                stage="initial",
+                adds_count=0,
+                highest_price_since_entry=round(max(avg_p, cur_p), 4),
+                entry_date=today_dt.isoformat(),
+                hold_days=0,
+                broker_stop_order_id=st.get("id") if st else None,
+                order_status="filled",
+            )
+            self.db.save_position(new_pos.model_dump())
+            added.append(sym)
+
+        # Sync live mark-to-market price for ETF sleeve positions if held on Alpaca
+        if etf_positions:
+            etf_dirty = False
+            for esym, epos in etf_positions.items():
+                up_esym = str(esym).upper()
+                if up_esym in alpaca_pos_map:
+                    cur_etf_p = round(float(alpaca_pos_map[up_esym].get("current_price", epos.get("current_price", 0.0))), 2)
+                    if cur_etf_p > 0 and epos.get("current_price") != cur_etf_p:
+                        epos["current_price"] = cur_etf_p
+                        etf_dirty = True
+            if etf_dirty:
+                etf_state["positions"] = etf_positions
+                self.db.save_kv("etf_sleeve_state", etf_state)
+
+        return {
+            "synced": True,
+            "broker": "alpaca",
+            "alpaca_positions_count": len(alpaca_pos_map),
+            "open_orders_count": len(open_orders),
+            "added": added,
+            "updated": updated,
+            "closed": closed,
+            "updated_orders": updated_orders,
+            "synced_at": datetime.now(timezone.utc).isoformat(),
+        }
+
+    def submit_etf_order(
+        self,
+        symbol: str,
+        side: Literal["buy", "sell"],
+        qty: int,
+        reason: str = "ETF Sleeve Order",
+    ) -> dict:
+        """Route an ETF sleeve order to Alpaca Paper Trading."""
+        if not self.use_alpaca:
+            return {"broker": "local_paper", "broker_order_id": None, "status": "filled_paper", "filled_avg_price": None}
+        if qty <= 0:
+            raise BrokerError("ETF 下单股数必须大于 0")
+        sym = symbol.strip().upper()
+        try:
+            resp = self._alpaca_request(
+                "POST",
+                "/v2/orders",
+                json_body={
+                    "symbol": sym,
+                    "qty": str(qty),
+                    "side": side,
+                    "type": "market",
+                    "time_in_force": "day",
+                    "client_order_id": f"etf-{uuid.uuid4().hex[:10]}",
+                },
+                timeout=10.0,
+            )
+            if resp.status_code >= 400:
+                raise BrokerError(f"Alpaca ETF 模拟盘下单失败: {self._extract_alpaca_error(resp)}")
+            data = resp.json()
+            return {
+                "broker": "alpaca",
+                "broker_order_id": data.get("id"),
+                "status": str(data.get("status") or "accepted"),
+                "filled_avg_price": data.get("filled_avg_price"),
+            }
+        except BrokerError:
+            raise
+        except Exception as exc:
+            raise BrokerError(f"Alpaca ETF 模拟盘下单失败: {exc}") from exc

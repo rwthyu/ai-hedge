@@ -91,7 +91,7 @@ def test_three_stage_lifecycle_breakeven_scaleout_and_earnings_exit():
 
 def test_tiered_circuit_breaker_and_duplicate_order_protection(tmp_path):
     db = StorageDB(db_path=tmp_path / "test.db")
-    broker = TradingBroker(db=db, initial_cash=100_000.0)
+    broker = TradingBroker(db=db, initial_cash=100_000.0, use_alpaca=False)
     risk_cfg = RiskExecutionConfig()
 
     # Valid entry + duplicate prevention
@@ -119,7 +119,7 @@ def test_tiered_circuit_breaker_and_duplicate_order_protection(tmp_path):
 
 def test_total_exposure_70_percent_cap_and_special_override(tmp_path):
     db = StorageDB(db_path=tmp_path / "exp_test.db")
-    broker = TradingBroker(db=db, initial_cash=100_000.0)
+    broker = TradingBroker(db=db, initial_cash=100_000.0, use_alpaca=False)
     risk_cfg = RiskExecutionConfig(
         max_open_positions=6,
         max_position_pct=0.15,
@@ -291,4 +291,393 @@ def test_etf_strategy_modes_abc_and_thermometer_guidance(tmp_path):
     def_sugs = [s for s in suggestions if s["bucket"] == "defensive"]
     assert len(def_sugs) > 0
     assert all(s["symbol"] == "SGOV" for s in def_sugs)
+
+
+class _DummyResp:
+    def __init__(self, status_code: int = 200, payload=None):
+        self.status_code = status_code
+        self._payload = payload
+        self.text = "" if payload is None else str(payload)
+
+    def json(self):
+        return self._payload
+
+
+def test_alpaca_full_execution_loop_entry_stop_close_and_reconcile(tmp_path, monkeypatch):
+    db = StorageDB(db_path=tmp_path / "alpaca_loop.db")
+    monkeypatch.setenv("ALPACA_API_KEY", "PK_TEST")
+    monkeypatch.setenv("ALPACA_SECRET_KEY", "SK_TEST")
+    broker = TradingBroker(db=db, use_alpaca=True)
+    risk_cfg = RiskExecutionConfig()
+
+    calls: list[tuple[str, str, dict | None, dict | None]] = []
+
+    def fake_request(method: str, url: str, headers=None, json=None, params=None, timeout=10.0):
+        path = url.replace(broker.base_url, "")
+        calls.append((method, path, json, params))
+        if method == "GET" and path == "/v2/account":
+            return _DummyResp(200, {"equity": "100000", "cash": "100000", "buying_power": "200000", "last_equity": "100000"})
+        if method == "POST" and path == "/v2/orders" and (json or {}).get("order_class") == "oto":
+            return _DummyResp(
+                200,
+                {
+                    "id": "entry-oto-1",
+                    "status": "filled",
+                    "legs": [{"id": "stop-leg-1", "side": "sell", "type": "stop"}],
+                },
+            )
+        if method == "PATCH" and path == "/v2/orders/stop-leg-1":
+            # Force PATCH failure to verify cancel + recreate fallback
+            return _DummyResp(422, {"message": "cannot patch"})
+        if method == "GET" and path == "/v2/orders":
+            if params and params.get("status") == "open":
+                return _DummyResp(200, [{"id": "stop-leg-1", "symbol": "AAPL", "side": "sell", "type": "stop", "stop_price": "195.0"}])
+            return _DummyResp(200, [{"id": "entry-oto-1", "status": "filled"}, {"id": "stop-leg-2", "status": "new"}])
+        if method == "DELETE" and path.startswith("/v2/orders/"):
+            return _DummyResp(204, None)
+        if method == "POST" and path == "/v2/orders" and (json or {}).get("type") == "stop":
+            return _DummyResp(200, {"id": "stop-leg-2", "status": "new"})
+        if method == "POST" and path == "/v2/orders" and (json or {}).get("type") == "market":
+            return _DummyResp(200, {"id": "sell-mkt-1", "status": "accepted"})
+        if method == "DELETE" and path == "/v2/positions/AAPL":
+            return _DummyResp(200, {"id": "close-aapl-1", "status": "accepted"})
+        if method == "GET" and path == "/v2/positions":
+            return _DummyResp(
+                200,
+                [
+                    {
+                        "symbol": "AAPL",
+                        "qty": "50",
+                        "avg_entry_price": "200.0",
+                        "current_price": "210.0",
+                        "unrealized_pl": "500.0",
+                    },
+                    {
+                        "symbol": "SGOV",
+                        "qty": "100",
+                        "avg_entry_price": "100.0",
+                        "current_price": "100.2",
+                        "unrealized_pl": "20.0",
+                    },
+                ],
+            )
+        return _DummyResp(200, {})
+
+    monkeypatch.setattr("app.core.alpaca_broker.httpx.request", fake_request)
+
+    # 1. Entry OTO order captures entry & stop IDs
+    order, pos = broker.submit_entry_order("AAPL", "stock", 100, 200.0, 195.0, risk_cfg)
+    assert order.broker == "alpaca"
+    assert order.broker_order_id == "entry-oto-1"
+    assert pos.broker_entry_order_id == "entry-oto-1"
+    assert pos.broker_stop_order_id == "stop-leg-1"
+    assert pos.order_status == "filled"
+
+    # 2. Stop update (with PATCH fallback -> cancel + POST new stop)
+    stp_ord = broker.update_position_stop("AAPL", 200.0, risk_cfg, reason="保本上移")
+    assert stp_ord is not None
+    assert stp_ord.broker_order_id == "stop-leg-2"
+    assert db.get_position("AAPL")["current_stop_price"] == 200.0
+    assert db.get_position("AAPL")["broker_stop_order_id"] == "stop-leg-2"
+
+    # 3. Partial close (50 shares) cancels resting stop, sends market sell, places new stop for remaining 50
+    part_ord = broker.close_position("AAPL", qty=50, reason="+2R 半仓止盈")
+    assert part_ord.broker_order_id == "sell-mkt-1"
+    assert db.get_position("AAPL")["qty"] == 50
+
+    # 4. Reconcile updates live price & excludes ETF-sleeve symbols (SGOV) from stock positions
+    db.save_kv("etf_sleeve_state", {"cash": 10000.0, "positions": {"SGOV": {"symbol": "SGOV", "bucket": "defensive", "qty": 100, "avg_price": 100.0, "current_price": 100.0}}, "orders": []})
+    sync = broker.reconcile_with_alpaca()
+    assert sync["synced"] is True
+    assert "AAPL" in sync["updated"]
+    assert db.get_position("SGOV") is None
+    assert db.load_kv("etf_sleeve_state")["positions"]["SGOV"]["current_price"] == 100.2
+
+    # 5. Full close cancels open sell orders first, then calls DELETE /v2/positions/AAPL
+    calls.clear()
+    full_ord = broker.close_position("AAPL", reason="全平")
+    assert full_ord.broker_order_id == "close-aapl-1"
+    assert db.get_position("AAPL") is None
+    del_order_idx = next(i for i, c in enumerate(calls) if c[0] == "DELETE" and c[1].startswith("/v2/orders/"))
+    del_pos_idx = next(i for i, c in enumerate(calls) if c[0] == "DELETE" and c[1] == "/v2/positions/AAPL")
+    assert del_order_idx < del_pos_idx
+
+
+def test_orchestrator_lifecycle_check_and_etf_alpaca_bridge(tmp_path, monkeypatch):
+    from app.core.agent_council import AgentCouncil
+    from app.core.config_manager import ConfigManager
+    from app.core.data_loader import MarketDataLoader
+    from app.core.etf_sleeve import EtfSleeveManager
+    from app.core.orchestrator import QuantOrchestrator
+    from app.schemas.models import PortfolioAllocationConfig
+
+    db = StorageDB(db_path=tmp_path / "orch_lc.db")
+    cfg_mgr = ConfigManager(config_path=tmp_path / "cfg.yaml")
+    loader = MarketDataLoader(cache_dir=tmp_path / "cache", mode="synthetic")
+    monkeypatch.setenv("ALPACA_API_KEY", "PK_TEST")
+    monkeypatch.setenv("ALPACA_SECRET_KEY", "SK_TEST")
+    broker = TradingBroker(db=db, use_alpaca=True)
+    orch = QuantOrchestrator(cfg_mgr, db, loader, AgentCouncil(), broker)
+
+    # Seed a filled position at +1.2R so lifecycle check triggers +1R breakeven stop update
+    pos = PositionState(
+        symbol="AAPL",
+        asset_type="stock",
+        qty=50,
+        base_qty=50,
+        avg_entry_price=200.0,
+        current_price=206.0,
+        initial_stop_price=195.0,
+        current_stop_price=195.0,
+        one_r=5.0,
+        unrealized_pnl=300.0,
+        unrealized_r=1.2,
+        stage="initial",
+        highest_price_since_entry=206.0,
+        entry_date="2026-12-10",
+        hold_days=5,
+        broker_stop_order_id="stop-1",
+        order_status="filled",
+    )
+    db.save_position(pos.model_dump())
+
+    def fake_request(method: str, url: str, headers=None, json=None, params=None, timeout=10.0):
+        path = url.replace(broker.base_url, "")
+        if method == "GET" and path == "/v2/account":
+            return _DummyResp(200, {"equity": "100000", "cash": "90000", "buying_power": "180000", "last_equity": "100000"})
+        if method == "GET" and path == "/v2/positions":
+            return _DummyResp(200, [{"symbol": "AAPL", "qty": "50", "avg_entry_price": "200.0", "current_price": "206.0", "unrealized_pl": "300.0"}])
+        if method == "GET" and path == "/v2/orders":
+            return _DummyResp(200, [{"id": "stop-1", "symbol": "AAPL", "side": "sell", "type": "stop", "stop_price": "195.0"}])
+        if method == "PATCH" and path == "/v2/orders/stop-1":
+            return _DummyResp(200, {"id": "stop-1", "status": "replaced"})
+        if method == "POST" and path == "/v2/orders":
+            return _DummyResp(200, {"id": "etf-alpaca-1", "status": "accepted"})
+        return _DummyResp(200, {})
+
+    monkeypatch.setattr("app.core.alpaca_broker.httpx.request", fake_request)
+
+    lc_summary = orch.run_position_lifecycle_check()
+    assert lc_summary["errors"] == []
+    assert any(a["action"] == "update_stop" and a["stop_price"] == 200.0 for a in lc_summary["executed_actions"])
+    assert db.get_position("AAPL")["current_stop_price"] == 200.0
+    assert db.get_position("AAPL")["stage"] == "breakeven"
+
+    # ETF Sleeve order routed through Alpaca bridge
+    etf_mgr = EtfSleeveManager(db)
+    alloc = PortfolioAllocationConfig(active_regime="bull")
+    etf_ord = etf_mgr.submit_order(
+        symbol="SGOV",
+        side="buy",
+        amount_usd=10_000.0,
+        qty=None,
+        price=100.0,
+        alloc_cfg=alloc,
+        broker=broker,
+        sync_to_alpaca=True,
+    )
+    assert etf_ord["broker"] == "alpaca"
+    assert etf_ord["broker_order_id"] == "etf-alpaca-1"
+
+
+def test_etf_trade_journal_rationale_and_ledger_reset(tmp_path):
+    from app.core.etf_sleeve import EtfSleeveManager
+    from app.schemas.models import PortfolioAllocationConfig
+
+    db = StorageDB(db_path=tmp_path / "etf_journal.db")
+    mgr = EtfSleeveManager(db)
+    alloc = PortfolioAllocationConfig(etf_sleeve_capital_usd=200_000.0, active_regime="bear")
+    mt = {
+        "us_market_temp": 27.3,
+        "erp_temp": 82.8,
+        "erp_pct": -0.22,
+        "tnx_val": 4.98,
+        "status_label": "恐慌但估值偏贵",
+    }
+
+    ord_rec = mgr.submit_order(
+        symbol="IEF",
+        side="buy",
+        amount_usd=20_000.0,
+        qty=None,
+        price=91.25,
+        alloc_cfg=alloc,
+        market_temperature=mt,
+        reason="防守类 ETF 占比低于目标 50%，按策略 B 补齐防守债",
+        source="rebalance",
+        source_label="防守仓位补齐",
+    )
+    assert ord_rec["reason"] == "防守类 ETF 占比低于目标 50%，按策略 B 补齐防守债"
+    assert ord_rec["source"] == "rebalance"
+    assert ord_rec["strategy_mode"] == "strategy_a"
+    assert ord_rec["market_temp_snapshot"]["us_market_temp"] == 27.3
+
+    journal_file = tmp_path / "etf_trade_journal.md"
+    assert journal_file.exists()
+    content = journal_file.read_text(encoding="utf-8")
+    assert "防守类 ETF 占比低于目标 50%" in content
+    assert "IEF" in content
+
+    mgr.mark_pyramid_tier_executed(1)
+    reset_state = mgr.reset_ledger_to_cash(alloc)
+    assert reset_state["positions"] == {}
+    assert reset_state["cash"] == 200_000.0
+    plan = mgr.load_plan()
+    assert all(not t.get("executed") for t in plan["pyramid"]["tiers"])
+
+
+def test_monthly_macd_trend_lifecycle_and_entry_grading():
+    import numpy as np
+    import pandas as pd
+    from app.core.monthly_trend_engine import (
+        compute_completed_monthly_macd,
+        evaluate_daily_ma20_50_entry,
+    )
+
+    # 1. Lifecycle test for monthly_macd_trend (+2R breakeven without 50% scale-out, MA20<MA50 exit, no dead-money exit)
+    timing = IntradayTimingConfig()
+    meta = AssetMetadata(symbol="CSCO", asset_type="stock", days_to_earnings=20)
+    pos = PositionState(
+        symbol="CSCO",
+        asset_type="stock",
+        qty=100,
+        base_qty=100,
+        avg_entry_price=100.0,
+        current_price=100.0,
+        initial_stop_price=95.0,
+        current_stop_price=95.0,
+        one_r=5.0,
+        unrealized_pnl=0.0,
+        unrealized_r=0.0,
+        stage="initial",
+        highest_price_since_entry=100.0,
+        entry_date="2026-10-01",
+        hold_days=15,  # > dead_money_days=10, must NOT trigger dead-money exit
+        strategy_style="monthly_macd_trend",
+    )
+
+    # At +1.0R ($105), stays initial (breakeven is +2.0R for monthly_macd_trend)
+    r1 = evaluate_position_lifecycle(pos, current_price=105.0, daily_atr=2.5, metadata=meta, timing_cfg=timing, ma20=104.0, ma50=101.0)
+    assert r1["position"].stage == "initial"
+    assert r1["actions"] == []
+
+    # At +2.0R ($110), moves stop to breakeven ($100) without 50% scale-out
+    r2 = evaluate_position_lifecycle(r1["position"], current_price=110.0, daily_atr=2.5, metadata=meta, timing_cfg=timing, ma20=107.0, ma50=102.0)
+    assert r2["position"].stage == "breakeven"
+    assert r2["position"].current_stop_price == 100.0
+    assert not any(a["action"] == "scale_out" for a in r2["actions"])
+    assert any(a["action"] == "update_stop" and a["stop_price"] == 100.0 for a in r2["actions"])
+
+    # MA20 < MA50 death-cross triggers close_all
+    r3 = evaluate_position_lifecycle(r2["position"], current_price=106.0, daily_atr=2.5, metadata=meta, timing_cfg=timing, ma20=103.0, ma50=104.0)
+    assert any(a["action"] == "close_all" and "死叉" in a["reason"] for a in r3["actions"])
+
+    # 2. Monthly MACD causal classification (uptrend -> A_M3)
+    idx = pd.date_range("2022-01-01", periods=950, freq="B")
+    close = 100.0 * np.exp(np.linspace(0.0, 0.8, 950))
+    df_up = pd.DataFrame(
+        {"open": close * 0.995, "high": close * 1.01, "low": close * 0.99, "close": close, "volume": np.full(950, 2_000_000.0)},
+        index=idx,
+    )
+    m_res = compute_completed_monthly_macd(df_up)
+    assert m_res["valid"] is True
+    assert m_res["grade"] == "A_M3"
+
+    # 3. Daily MA20/50 golden cross grading (crosses at bar 275 of 280 -> within last 5 days)
+    c_gc = np.full(280, 100.0)
+    c_gc[210:275] = 80.0
+    c_gc[275:] = 105.0
+    idx_gc = pd.date_range("2025-01-01", periods=280, freq="B")
+    df_gc = pd.DataFrame(
+        {"open": c_gc * 0.995, "high": c_gc * 1.01, "low": c_gc * 0.99, "close": c_gc, "volume": np.full(280, 2_000_000.0)},
+        index=idx_gc,
+    )
+    entry = evaluate_daily_ma20_50_entry(df_gc, spy_ret_126=0.05, monthly_info=m_res, lookback_days=10)
+    assert entry is not None
+    assert entry["entry_tier"] in ("comfort_full", "momentum_half", "overheated_wait")
+    assert entry["initial_stop_price"] < entry["close"]
+    assert entry["breakeven_trigger_price"] > entry["close"]
+
+
+def test_build_monthly_trend_chart_overlay_signals_and_stop_line():
+    import numpy as np
+    import pandas as pd
+    from app.core.monthly_trend_engine import build_monthly_trend_chart_overlay
+
+    # Construct 950 bars with a strong uptrend (Monthly MACD A_M3) + shallow dip + rally + death cross
+    n = 950
+    idx = pd.date_range("2022-01-01", periods=n, freq="B")
+    c = 100.0 * np.exp(np.linspace(0.0, 1.0, n))
+    # Inject a 25-bar dip + steady rally with realistic oscillation (RSI < 72 at cross) + death cross around bar 920
+    c[795:820] = c[795] * np.linspace(1.0, 0.93, 25)
+    c[820:890] = c[819] * np.linspace(1.0, 1.25, 70) * (1.0 + 0.025 * np.sin(np.arange(70)))
+    c[890:] = c[889] * np.linspace(1.0, 0.88, n - 890)
+    df = pd.DataFrame(
+        {"open": c * 0.998, "high": c * 1.01, "low": c * 0.99, "close": c, "volume": np.full(n, 3_000_000.0)},
+        index=idx,
+    )
+    ov = build_monthly_trend_chart_overlay(df, allow_m4=True)
+    assert ov["enabled"] is True
+    assert len(ov["signals"]) >= 2
+    assert any(s["kind"] == "buy" for s in ov["signals"])
+    assert len(ov["stop_line"]) > 0
+    stop_times = [p["time"] for p in ov["stop_line"]]
+    assert all(stop_times[i] > stop_times[i - 1] for i in range(1, len(stop_times)))
+    assert len(ov["stop_segments"]) == len(ov["trades"])
+    for seg, tr in zip(ov["stop_segments"], ov["trades"]):
+        pts = seg["points"]
+        assert len(pts) > 0
+        assert seg["is_open"] is (tr["status"] == "open")
+        assert all(pts[i]["time"] > pts[i - 1]["time"] for i in range(1, len(pts)))
+        assert all(isinstance(p["value"], (int, float)) and np.isfinite(p["value"]) for p in pts)
+    assert "win_rate" in ov["summary"]
+    assert "profit_factor" in ov["summary"]
+
+
+def test_champion_overheated_delayed_pullback_and_bear_m4_block():
+    import numpy as np
+    import pandas as pd
+    from app.core.monthly_trend_engine import (
+        build_monthly_trend_chart_overlay,
+        compute_completed_monthly_macd,
+        evaluate_daily_ma20_50_entry,
+    )
+
+    # 950 bars strong uptrend (Monthly MACD A_M3) -> sharp surge causing an overheated MA20/50 golden cross -> pullback to MA20
+    n = 950
+    idx = pd.date_range("2022-01-01", periods=n, freq="B")
+    c = 100.0 * np.exp(np.linspace(0.0, 1.0, n))
+    # Create a dip in early July so MA20 < MA50 while July close recovers above June, keeping Monthly MACD A_M3
+    c[900:932] = c[900] * 0.95
+    c[932:942] = c[900] * np.array([0.97, 1.00, 1.05, 1.11, 1.16, 1.19, 1.21, 1.22, 1.22, 1.21])
+    c[942:949] = c[900] * np.linspace(1.18, 1.12, 7)
+    c[949] = c[900] * 1.10
+
+    high = c * 1.012
+    low = c * 0.985
+    # Ensure final bar touches below MA20 * 1.02 while closing > MA20 (and <= +5% above MA20)
+    ma20_last = float(pd.Series(c).rolling(20).mean().iloc[-1])
+    c[949] = ma20_last * 1.015
+    low[949] = ma20_last * 0.995
+    high[949] = c[949] * 1.01
+
+    df = pd.DataFrame(
+        {"open": c * 0.998, "high": high, "low": low, "close": c, "volume": np.full(n, 3_000_000.0)},
+        index=idx,
+    )
+    m_info = compute_completed_monthly_macd(df)
+    assert m_info["valid"] is True
+    assert m_info["grade"] in ("A_M3", "B_M4")
+
+    entry = evaluate_daily_ma20_50_entry(df, spy_ret_126=0.05, monthly_info=m_info, lookback_days=5, pullback_window_days=35)
+    assert entry is not None
+    assert entry["signal_group"] == "buy_delayed_pullback"
+    assert entry["entry_tier"] == "delayed_pullback_full"
+    assert entry["size_scale"] == 1.0
+
+    ov = build_monthly_trend_chart_overlay(df, allow_m4=True)
+    assert ov["enabled"] is True
+    assert any(t.get("entry_tier") == "delayed_pullback_full" for t in ov["trades"])
+    assert any(s.get("text") == "回踩 B" for s in ov["signals"])
+
 

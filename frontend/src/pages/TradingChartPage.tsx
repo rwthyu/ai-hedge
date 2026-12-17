@@ -5,6 +5,7 @@ import {
   BaselineSeries,
   CandlestickSeries,
   LineSeries,
+  LineType,
   HistogramSeries,
   ColorType,
   IChartApi,
@@ -33,9 +34,11 @@ const INTERVALS: { value: IntervalOpt; label: string }[] = [
 ];
 
 type OverlayKey =
+  | 'MONTHLY_TREND'
   | 'MA5'
   | 'MA10'
   | 'MA20'
+  | 'MA50'
   | 'MA60'
   | 'MA120'
   | 'EMA20'
@@ -48,9 +51,11 @@ type OverlayKey =
 type SubIndicatorKey = 'MACD' | 'OBOS' | 'RSI' | 'KDJ' | 'ADX' | 'ATR' | 'OBV' | 'CCI';
 
 const OVERLAY_OPTIONS: { key: OverlayKey; label: string; color: string }[] = [
+  { key: 'MONTHLY_TREND', label: '月线趋势买卖(B/S+止损)', color: '#10b981' },
   { key: 'MA5', label: 'MA5', color: '#e2e8f0' },
   { key: 'MA10', label: 'MA10', color: '#fde047' },
   { key: 'MA20', label: 'MA20', color: '#f59e0b' },
+  { key: 'MA50', label: 'MA50', color: '#38bdf8' },
   { key: 'MA60', label: 'MA60', color: '#8b5cf6' },
   { key: 'MA120', label: 'MA120', color: '#f97316' },
   { key: 'EMA20', label: 'EMA20', color: '#34d399' },
@@ -78,17 +83,16 @@ const MiniIndexChart: React.FC<{
   onDoubleSelect: (sym: string) => void;
 }> = ({ indexData, intervalLabel, onDoubleSelect }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const savedRangeRef = useRef<LogicalRange | null>(null);
-  const lastIvRef = useRef<string>('');
+  const savedRangeRef = useRef<{ key: string; range: LogicalRange } | null>(null);
 
   useEffect(() => {
     const el = containerRef.current;
     if (!el || !indexData?.candles?.length) return;
 
+    let disposed = false;
     const ivKey = `${indexData.symbol}_${indexData.interval || '1D'}`;
-    if (lastIvRef.current !== ivKey) {
+    if (savedRangeRef.current?.key !== ivKey) {
       savedRangeRef.current = null;
-      lastIvRef.current = ivKey;
     }
 
     const chart = createChart(el, {
@@ -131,7 +135,7 @@ const MiniIndexChart: React.FC<{
     ma60Series.setData(candles.map((c: any) => ({ time: c.time as Time, value: c.ma60 })));
 
     const initialRange =
-      savedRangeRef.current ||
+      (savedRangeRef.current?.key === ivKey ? savedRangeRef.current.range : null) ||
       ({
         from: Math.max(0, candles.length - 90),
         to: candles.length + 3,
@@ -143,16 +147,19 @@ const MiniIndexChart: React.FC<{
     }
 
     chart.timeScale().subscribeVisibleLogicalRangeChange((range) => {
-      if (range) savedRangeRef.current = range;
+      if (!disposed && range) {
+        savedRangeRef.current = { key: ivKey, range };
+      }
     });
 
     const onResize = () => {
-      if (el && el.clientWidth > 0) chart.applyOptions({ width: el.clientWidth });
+      if (!disposed && el && el.clientWidth > 0) chart.applyOptions({ width: el.clientWidth });
     };
     window.addEventListener('resize', onResize);
     const ro = new ResizeObserver(() => onResize());
     ro.observe(el);
     return () => {
+      disposed = true;
       ro.disconnect();
       window.removeEventListener('resize', onResize);
       chart.remove();
@@ -448,13 +455,15 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
   // Customer-selectable Overlays & Sub-Indicators (persisted to localStorage)
   const [activeOverlays, setActiveOverlays] = useState<OverlayKey[]>(() => {
     try {
-      const saved = localStorage.getItem('tv_overlays');
+      const saved = localStorage.getItem('tv_overlays_v2');
       if (saved) return JSON.parse(saved);
     } catch {
       // ignore
     }
-    return ['MA20', 'MA60', 'VOLUME'];
+    return ['MONTHLY_TREND', 'MA20', 'MA50', 'VOLUME'];
   });
+
+  const [selectedTrade, setSelectedTrade] = useState<any | null>(null);
 
   const [activeSubs, setActiveSubs] = useState<SubIndicatorKey[]>(() => {
     try {
@@ -468,7 +477,7 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
 
   useEffect(() => {
     try {
-      localStorage.setItem('tv_overlays', JSON.stringify(activeOverlays));
+      localStorage.setItem('tv_overlays_v2', JSON.stringify(activeOverlays));
     } catch {
       // ignore
     }
@@ -493,12 +502,17 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
   const mainChartRef = useRef<HTMLDivElement | null>(null);
   const subChartRefs = useRef<Record<string, HTMLDivElement | null>>({});
 
-  // Preserve zoom/pan range across live refreshes (only reset when symbol/interval changes)
-  const savedRangeRef = useRef<LogicalRange | null>(null);
-  const lastViewKeyRef = useRef<string>('');
+  // Preserve zoom/pan range ONLY across live refreshes of the exact same (symbol, interval).
+  // Switching stocks or clicking a stock in the watchlist always resets to the latest time.
+  const savedRangeRef = useRef<{ key: string; range: LogicalRange } | null>(null);
+  const latestCandleReqIdRef = useRef<number>(0);
+  const [resetViewNonce, setResetViewNonce] = useState<number>(0);
 
   useEffect(() => {
-    if (initialSymbol) setSymbol(initialSymbol);
+    if (initialSymbol) {
+      savedRangeRef.current = null;
+      setSymbol(initialSymbol);
+    }
   }, [initialSymbol]);
 
   const loadIndices = async (iv: IntervalOpt, forceRefresh = false) => {
@@ -511,23 +525,24 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
   };
 
   const loadCandles = async (sym: string, iv: IntervalOpt, forceRefresh = false) => {
+    const reqId = ++latestCandleReqIdRef.current;
     setLoading(true);
     try {
       const data = await api.getMarketCandles(sym, iv, forceRefresh);
+      if (reqId !== latestCandleReqIdRef.current) return;
       setChartPayload(data);
       setLastUpdated(new Date().toLocaleTimeString());
     } finally {
-      setLoading(false);
+      if (reqId === latestCandleReqIdRef.current) {
+        setLoading(false);
+      }
     }
   };
 
   // Sync BOTH main chart and top 3 US indices whenever symbol or timeframe changes
   useEffect(() => {
-    const viewKey = `${symbol}_${interval}`;
-    if (lastViewKeyRef.current !== viewKey) {
-      savedRangeRef.current = null;
-      lastViewKeyRef.current = viewKey;
-    }
+    savedRangeRef.current = null;
+    setSelectedTrade(null);
     loadCandles(symbol, interval, false);
   }, [symbol, interval]);
 
@@ -588,6 +603,8 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
 
     const candles = chartPayload.candles;
     const isIntraday = Boolean(chartPayload.is_intraday);
+    const payloadViewKey = `${chartPayload.symbol || symbol}_${chartPayload.interval || interval}`;
+    let disposed = false;
     const activeCharts: { chart: IChartApi; el: HTMLDivElement }[] = [];
 
     const makeBaseOpts = (el: HTMLDivElement, height: number) => ({
@@ -676,6 +693,7 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
       { key: 'MA5', field: 'ma5', color: '#e2e8f0', width: 1 },
       { key: 'MA10', field: 'ma10', color: '#fde047', width: 1 },
       { key: 'MA20', field: 'ma20', color: '#f59e0b', width: 2 },
+      { key: 'MA50', field: 'ma50', color: '#38bdf8', width: 2 },
       { key: 'MA60', field: 'ma60', color: '#8b5cf6', width: 2 },
       { key: 'MA120', field: 'ma120', color: '#f97316', width: 1 },
       { key: 'EMA20', field: 'ema20', color: '#34d399', width: 1 },
@@ -690,9 +708,153 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
           lineWidth: cfg.width || 1,
           title: cfg.key,
         });
-        s.setData(candles.map((c: any) => ({ time: c.time as Time, value: c[cfg.field] })));
+        s.setData(
+          candles
+            .filter((c: any) => typeof c[cfg.field] === 'number' && Number.isFinite(c[cfg.field]))
+            .map((c: any) => ({ time: c.time as Time, value: c[cfg.field] })),
+        );
       }
     });
+
+    const mtOverlay = chartPayload.monthly_trend_overlay;
+    if (activeOverlays.includes('MONTHLY_TREND') && mtOverlay?.enabled) {
+      try {
+        if (!activeOverlays.includes('MA20')) {
+          const m20 = mainChart.addSeries(LineSeries, { color: 'rgba(245, 158, 11, 0.7)', lineWidth: 1, title: 'MA20' });
+          m20.setData(
+            candles
+              .filter((c: any) => typeof c.ma20 === 'number' && Number.isFinite(c.ma20))
+              .map((c: any) => ({ time: c.time as Time, value: c.ma20 })),
+          );
+        }
+        if (!activeOverlays.includes('MA50')) {
+          const m50 = mainChart.addSeries(LineSeries, { color: 'rgba(56, 189, 248, 0.7)', lineWidth: 1, title: 'MA50' });
+          m50.setData(
+            candles
+              .filter((c: any) => typeof c.ma50 === 'number' && Number.isFinite(c.ma50))
+              .map((c: any) => ({ time: c.time as Time, value: c.ma50 })),
+          );
+        }
+
+        type StopSeg = { is_open?: boolean; points: { time: string; value: number }[] };
+        let segments: StopSeg[] = [];
+        if (Array.isArray(mtOverlay.stop_segments) && mtOverlay.stop_segments.length > 0) {
+          segments = mtOverlay.stop_segments;
+        } else {
+          const stopPts = mtOverlay.stop_line || [];
+          let curPts: { time: string; value: number }[] = [];
+          for (const pt of stopPts) {
+            const val =
+              pt.value !== undefined && pt.value !== null && Number.isFinite(Number(pt.value))
+                ? Number(pt.value)
+                : null;
+            if (val !== null) {
+              curPts.push({ time: String(pt.time), value: val });
+            } else if (curPts.length > 0) {
+              segments.push({ is_open: false, points: curPts });
+              curPts = [];
+            }
+          }
+          if (curPts.length > 0) {
+            segments.push({
+              is_open: mtOverlay.summary?.active_stop_price != null,
+              points: curPts,
+            });
+          }
+        }
+
+        segments.forEach((seg) => {
+          const ptMap = new Map<string, number>();
+          for (const pt of seg.points || []) {
+            const v = Number(pt.value);
+            if (Number.isFinite(v)) {
+              ptMap.set(String(pt.time), v);
+            }
+          }
+          const pts = Array.from(ptMap.entries())
+            .sort((a, b) => a[0].localeCompare(b[0]))
+            .map(([t, v]) => ({ time: t as Time, value: v }));
+          if (pts.length === 0) return;
+
+          const isOpen = Boolean(seg.is_open);
+          const segSeries = mainChart.addSeries(LineSeries, {
+            color: isOpen ? '#f43f5e' : 'rgba(244, 63, 94, 0.55)',
+            lineWidth: isOpen ? 2 : 1,
+            lineStyle: 2,
+            lineType: LineType.WithSteps,
+            title: isOpen ? '止损位' : '',
+            priceLineVisible: false,
+            lastValueVisible: isOpen,
+            crosshairMarkerVisible: isOpen,
+          });
+          segSeries.setData(pts);
+        });
+
+        const markers: SeriesMarker<Time>[] = (mtOverlay.signals || [])
+          .map((sig: any) => {
+            const isBuy = sig.kind === 'buy';
+            return {
+              time: sig.time as Time,
+              position: isBuy ? ('belowBar' as const) : ('aboveBar' as const),
+              shape: isBuy ? ('arrowUp' as const) : ('arrowDown' as const),
+              color: isBuy
+                ? sig.entry_tier === 'delayed_pullback_full'
+                  ? '#06b6d4'
+                  : sig.entry_tier === 'overheated_wait'
+                    ? '#f59e0b'
+                    : '#10b981'
+                : sig.is_stop
+                  ? '#ef4444'
+                  : '#38bdf8',
+              text: sig.text || (isBuy ? '买 B' : '卖 S'),
+            };
+          })
+          .sort((a: any, b: any) => String(a.time).localeCompare(String(b.time)));
+
+        if (markers.length > 0) {
+          createSeriesMarkers(candleSeries, markers);
+        }
+
+        const tradesList: any[] = mtOverlay.trades || [];
+        const timeIndexMap = new Map<string, number>();
+        candles.forEach((c: any, idx: number) => timeIndexMap.set(String(c.time), idx));
+
+        mainChart.subscribeClick((param) => {
+          if (!param.time || tradesList.length === 0) return;
+          const clickedStr = String(param.time);
+          const clickedIdx = timeIndexMap.get(clickedStr);
+
+          let matched = tradesList.find((t) => t.entry_time === clickedStr);
+          if (!matched && clickedIdx !== undefined) {
+            let bestDist = 999;
+            for (const t of tradesList) {
+              const eIdx = timeIndexMap.get(String(t.entry_time));
+              if (eIdx !== undefined) {
+                const d = Math.abs(eIdx - clickedIdx);
+                if (d <= 3 && d < bestDist) {
+                  bestDist = d;
+                  matched = t;
+                }
+              }
+            }
+          }
+          if (!matched) {
+            matched =
+              tradesList.find((t) => t.exit_time === clickedStr) ||
+              tradesList.find(
+                (t) =>
+                  String(t.entry_time) <= clickedStr &&
+                  clickedStr <= String(t.exit_time || '9999-99-99'),
+              );
+          }
+          if (matched) {
+            setSelectedTrade(matched);
+          }
+        });
+      } catch (err) {
+        console.error('Monthly trend overlay render error:', err);
+      }
+    }
 
     if (activeOverlays.includes('BOLL')) {
       const up = mainChart.addSeries(LineSeries, { color: 'rgba(96,165,250,0.75)', lineWidth: 1, lineStyle: 2, title: 'BOLL UP' });
@@ -928,9 +1090,11 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
       });
     });
 
-    // Apply initial or preserved visible logical range
+    // Apply preserved range ONLY if it belongs to the exact same (symbol, interval);
+    // otherwise always anchor the right edge to the latest/current candle.
+    const preserved = savedRangeRef.current?.key === payloadViewKey ? savedRangeRef.current.range : null;
     const initialRange =
-      savedRangeRef.current ||
+      preserved ||
       ({
         from: Math.max(0, candles.length - 140),
         to: candles.length + 4,
@@ -947,9 +1111,9 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
     let isSyncing = false;
     activeCharts.forEach(({ chart: srcChart }) => {
       srcChart.timeScale().subscribeVisibleLogicalRangeChange((range) => {
-        if (isSyncing || !range) return;
+        if (disposed || isSyncing || !range) return;
         isSyncing = true;
-        savedRangeRef.current = range;
+        savedRangeRef.current = { key: payloadViewKey, range };
         activeCharts.forEach(({ chart: target }) => {
           if (target !== srcChart) {
             try {
@@ -964,6 +1128,7 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
     });
 
     const onResize = () => {
+      if (disposed) return;
       activeCharts.forEach(({ chart, el }) => {
         if (el && el.clientWidth > 0) chart.applyOptions({ width: el.clientWidth });
       });
@@ -974,11 +1139,12 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
     ro.observe(mainEl);
 
     return () => {
+      disposed = true;
       ro.disconnect();
       window.removeEventListener('resize', onResize);
       activeCharts.forEach(({ chart }) => chart.remove());
     };
-  }, [activeTab, chartPayload, activeOverlays, activeSubs, activeCustomIds, customPlotData]);
+  }, [activeTab, chartPayload, activeOverlays, activeSubs, activeCustomIds, customPlotData, resetViewNonce]);
 
   const currentSym = (chartPayload?.symbol || symbol).toUpperCase();
   const isIndex = currentSym.startsWith('^');
@@ -1014,7 +1180,12 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
   const selectSymbol = (sym: string) => {
     const clean = sym.trim().toUpperCase();
     if (!clean) return;
-    setSymbol(clean);
+    savedRangeRef.current = null;
+    if (clean === symbol) {
+      setResetViewNonce((n) => n + 1);
+    } else {
+      setSymbol(clean);
+    }
     setQuery('');
     setShowDropdown(false);
   };
@@ -1343,7 +1514,7 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
             onClick={() => setActiveTab('forum')}
             style={{ padding: '6px 14px', fontSize: 13 }}
           >
-            <MessageSquare size={14} /> 论坛热帖 (Seeking Alpha / 雪球 / 富途牛牛 / 老虎社区 / X)
+            <MessageSquare size={14} /> 论坛热帖 (Seeking Alpha / Reddit / Investing / Motley Fool / Substack / 中文社区)
           </button>
         </div>
 
@@ -1546,9 +1717,9 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
                   ))}
                 </div>
                 <span className="metric-label">
-                  {forumSort === 'new' ? '近30天按时间最新' : '近半年热门讨论'}（已过滤超1年旧帖）
+                  {forumSort === 'new' ? '近30天按时间最新' : '近半年高观点热帖'}（已过滤空水帖/分页/无关吐槽）
                 </span>
-                {['ALL', 'Seeking Alpha', '雪球', '富途牛牛', '老虎社区', 'X (Twitter)'].map((pf) => (
+                {['ALL', 'Seeking Alpha', 'Reddit 投研', 'Investing.com', 'Motley Fool', 'Substack 专栏', '富途牛牛', '雪球', '老虎社区', 'X (Twitter)'].map((pf) => (
                   <button
                     key={pf}
                     className={`btn ${forumFilter === pf ? 'btn-primary' : ''}`}
@@ -1578,7 +1749,7 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
             </div>
             {forumLoading && !forumData ? (
               <div className="metric-label" style={{ padding: 24, textAlign: 'center' }}>
-                正在聚合 Seeking Alpha、雪球、富途牛牛、老虎社区、X (Twitter) 讨论并翻译中文...
+                正在聚合 Seeking Alpha、Reddit 投研、Investing.com、Motley Fool、Substack 及中文社区高观点讨论并翻译中文...
               </div>
             ) : (() => {
               const allForum = (forumData?.items || []).filter(
@@ -1884,6 +2055,185 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
               }}
             />
             {formulaErr && <div className="neg" style={{ fontSize: 12, marginTop: 6 }}>{formulaErr}</div>}
+          </div>
+        )}
+
+        {/* Monthly Trend Main-Chart Strategy Summary & Click-to-Inspect Buy-Point Panel */}
+        {activeOverlays.includes('MONTHLY_TREND') && (
+          <div style={{ marginBottom: 10 }}>
+            {interval !== '1D' ? (
+              <div className="metric-label" style={{ padding: '6px 10px', background: '#0f1523', borderRadius: 8, border: '1px solid var(--border)' }}>
+                ℹ️ 「月线趋势买卖 (B/S+止损)」主图指标仅在 <b>日K</b> 周期下显示，请点击上方「日K」查看买卖箭头、动态止损线及点击买点查看胜率与盈亏比。
+              </div>
+            ) : chartPayload?.monthly_trend_overlay?.enabled ? (() => {
+              const ov = chartPayload.monthly_trend_overlay;
+              const sum = ov.summary || {};
+              const tradesArr: any[] = ov.trades || [];
+              const recentTrades = [...tradesArr].reverse().slice(0, 6);
+              return (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 10,
+                      flexWrap: 'wrap',
+                      background: '#0f1523',
+                      border: '1px solid rgba(16, 185, 129, 0.35)',
+                      borderRadius: 8,
+                      padding: '8px 12px',
+                      fontSize: 12,
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                      <span
+                        className={`badge ${
+                          sum.current_monthly_grade === 'A_M3'
+                            ? 'badge-green'
+                            : sum.current_monthly_grade === 'B_M4'
+                              ? 'badge-purple'
+                              : 'badge-amber'
+                        }`}
+                      >
+                        月线MACD: {sum.current_monthly_label || '-'}
+                      </span>
+                      <span>
+                        全周期胜率: <b className="pos">{((sum.win_rate || 0) * 100).toFixed(1)}%</b>
+                      </span>
+                      <span>
+                        盈亏比 PF: <b style={{ color: '#38bdf8' }}>{sum.profit_factor ?? 0}</b>
+                      </span>
+                      <span>
+                        均盈/均亏:{' '}
+                        <b className="pos">+{((sum.avg_win_pct || 0) * 100).toFixed(1)}%</b> /{' '}
+                        <b className="neg">{((sum.avg_loss_pct || 0) * 100).toFixed(1)}%</b>
+                      </span>
+                      <span>
+                        样本: <b>{sum.closed_trades ?? 0}笔</b> (均持 {sum.avg_hold_days ?? 0}天)
+                      </span>
+                      {sum.active_stop_price != null && (
+                        <span>
+                          当前止损位: <b className="neg">${sum.active_stop_price}</b>
+                        </span>
+                      )}
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                      <span className="metric-label">点击买点查胜率/盈亏比:</span>
+                      {recentTrades.map((t: any) => (
+                        <button
+                          key={t.id}
+                          onClick={() => setSelectedTrade(t)}
+                          className={`btn ${selectedTrade?.id === t.id ? 'btn-primary' : ''}`}
+                          style={{ padding: '2px 8px', fontSize: 11 }}
+                        >
+                          {t.entry_time} 买B
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {selectedTrade && (
+                    <div
+                      style={{
+                        background: 'rgba(15, 23, 42, 0.92)',
+                        border: '1px solid #38bdf8',
+                        borderRadius: 8,
+                        padding: '10px 14px',
+                        fontSize: 12,
+                      }}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                          <b style={{ fontSize: 13, color: '#38bdf8' }}>
+                            买点信号详情 · {selectedTrade.entry_time} @ ${selectedTrade.entry_price}
+                          </b>
+                          <span className={`badge ${selectedTrade.monthly_grade === 'A_M3' ? 'badge-green' : 'badge-purple'}`}>
+                            {selectedTrade.monthly_label}
+                          </span>
+                          <span
+                            className={`badge ${
+                              selectedTrade.entry_tier === 'comfort_full' || selectedTrade.entry_tier === 'delayed_pullback_full'
+                                ? 'badge-green'
+                                : selectedTrade.entry_tier === 'momentum_half'
+                                  ? 'badge-amber'
+                                  : 'badge-red'
+                            }`}
+                          >
+                            {selectedTrade.tier_label} (乖离 {(selectedTrade.dist_to_ma20_pct * 100).toFixed(1)}%)
+                          </span>
+                        </div>
+                        <button
+                          onClick={() => setSelectedTrade(null)}
+                          style={{ background: 'none', border: 'none', color: '#94a3b8', cursor: 'pointer', fontSize: 14 }}
+                        >
+                          ✕
+                        </button>
+                      </div>
+                      <div className="grid grid-2" style={{ gap: 12 }}>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                          <div>
+                            <span className="metric-label">初始 2×ATR 止损位：</span>
+                            <b className="neg">${selectedTrade.initial_stop} ({(selectedTrade.stop_pct * 100).toFixed(1)}%)</b>
+                            <span className="metric-label" style={{ marginLeft: 10 }}>+2R 保本触发价：</span>
+                            <b>${selectedTrade.breakeven_trigger_price}</b>
+                            {selectedTrade.breakeven_reached && <span className="badge badge-green" style={{ marginLeft: 6 }}>已触发保本</span>}
+                          </div>
+                          <div>
+                            <span className="metric-label">当前/最终止损位：</span>
+                            <b className="neg">${selectedTrade.current_stop}</b>
+                            <span className="metric-label" style={{ marginLeft: 10 }}>持仓天数：</span>
+                            <b>{selectedTrade.hold_days} 交易日</b>
+                          </div>
+                          <div>
+                            {selectedTrade.status === 'open' ? (
+                              <span>
+                                <span className="metric-label">状态：</span>
+                                <span className="badge badge-blue">当前持仓中</span>{' '}
+                                <b className={(selectedTrade.unrealized_pct || 0) >= 0 ? 'pos' : 'neg'}>
+                                  浮盈 {((selectedTrade.unrealized_pct || 0) * 100).toFixed(2)}% ({selectedTrade.unrealized_r >= 0 ? '+' : ''}{selectedTrade.unrealized_r}R)
+                                </b>
+                              </span>
+                            ) : (
+                              <span>
+                                <span className="metric-label">卖出结果：</span>
+                                <b>{selectedTrade.exit_time} @ ${selectedTrade.exit_price}</b> ({selectedTrade.exit_reason}) ·{' '}
+                                <b className={(selectedTrade.return_pct || 0) >= 0 ? 'pos' : 'neg'}>
+                                  {((selectedTrade.return_pct || 0) * 100).toFixed(2)}% ({selectedTrade.r_multiple >= 0 ? '+' : ''}{selectedTrade.r_multiple}R)
+                                </b>
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                          <div>
+                            <span className="metric-label">本股全周期统计：</span>
+                            胜率 <b className="pos">{((sum.win_rate || 0) * 100).toFixed(1)}%</b> · 盈亏比 PF{' '}
+                            <b style={{ color: '#38bdf8' }}>{sum.profit_factor ?? 0}</b> · 单笔期望{' '}
+                            <b className={(sum.avg_return_pct || 0) >= 0 ? 'pos' : 'neg'}>
+                              {((sum.avg_return_pct || 0) * 100).toFixed(2)}%
+                            </b>{' '}
+                            ({sum.closed_trades ?? 0} 笔)
+                          </div>
+                          <div>
+                            <span className="metric-label">截至该买点前（严格因果）统计：</span>
+                            {selectedTrade.prior_trades_count > 0 ? (
+                              <>
+                                历史 {selectedTrade.prior_trades_count} 笔 · 胜率{' '}
+                                <b>{((selectedTrade.prior_win_rate || 0) * 100).toFixed(1)}%</b> · 盈亏比 PF{' '}
+                                <b>{selectedTrade.prior_profit_factor}</b>
+                              </>
+                            ) : (
+                              <span>本股首个历史样本买点</span>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })() : null}
           </div>
         )}
 

@@ -170,6 +170,8 @@ def evaluate_position_lifecycle(
     metadata: AssetMetadata,
     timing_cfg: IntradayTimingConfig,
     extend_hold_active: bool = False,
+    ma20: float | None = None,
+    ma50: float | None = None,
 ) -> dict:
     """
     Deterministic 3-stage Stop-Loss / Take-Profit & Risk Lifecycle Evaluator.
@@ -234,6 +236,34 @@ def evaluate_position_lifecycle(
                     }
                 )
             return {"position": updated, "actions": actions}
+
+    # Monthly MACD + MA20/50 Trend Style: +2.0R breakeven (no 50% scale-out), hold until MA20 < MA50 death cross
+    if getattr(updated, "strategy_style", "swing_3stage") == "monthly_macd_trend":
+        if updated.stage == "initial" and updated.unrealized_r >= timing_cfg.trend_breakeven_trigger_r:
+            be_stop = round(max(updated.current_stop_price, updated.avg_entry_price), 2)
+            updated.stage = "breakeven"
+            updated.current_stop_price = be_stop
+            actions.append(
+                {
+                    "action": "update_stop",
+                    "stop_price": be_stop,
+                    "reason": f"月线趋势单浮盈达 +{timing_cfg.trend_breakeven_trigger_r}R，止损自动上移至保本线 (${be_stop:.2f})",
+                }
+            )
+        if (
+            timing_cfg.trend_exit_on_ma20_cross_50
+            and ma20 is not None
+            and ma50 is not None
+            and ma20 < ma50
+        ):
+            actions.append(
+                {
+                    "action": "close_all",
+                    "qty": updated.qty,
+                    "reason": "日线 MA20 下穿 MA50 死叉，趋势卖出信号触发平仓落袋",
+                }
+            )
+        return {"position": updated, "actions": actions}
 
     # 3. Stage 1: +1.0R -> move stop to breakeven
     if updated.stage == "initial" and updated.unrealized_r >= timing_cfg.breakeven_trigger_r:

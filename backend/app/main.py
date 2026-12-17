@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -28,9 +30,51 @@ def create_app(
     data_mode: str | None = None,
     custom_indicators_dir: Path | None = None,
 ) -> FastAPI:
+    cfg_mgr = ConfigManager(config_path=config_path)
+    db = StorageDB(db_path=db_path)
+    loader = MarketDataLoader(cache_dir=cache_dir, mode=data_mode)
+    council = AgentCouncil()
+    broker = TradingBroker(db=db, use_alpaca=False if data_mode == "synthetic" else None)
+    orch = QuantOrchestrator(
+        config_manager=cfg_mgr,
+        db=db,
+        data_loader=loader,
+        council=council,
+        broker=broker,
+    )
+
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        yield
+        monitor_task: asyncio.Task | None = None
+        monitor_disabled = os.getenv("DISABLE_ALPACA_MONITOR", "").lower() == "true"
+        if broker.use_alpaca and data_mode != "synthetic" and not monitor_disabled:
+            with contextlib.suppress(Exception):
+                await asyncio.to_thread(broker.reconcile_with_alpaca)
+
+            async def _monitor_loop() -> None:
+                interval = max(15, int(os.getenv("ALPACA_MONITOR_INTERVAL_SEC", "60")))
+                tick = 0
+                while True:
+                    await asyncio.sleep(interval)
+                    tick += 1
+                    try:
+                        clock = await asyncio.to_thread(broker.get_market_clock)
+                        is_open = bool(clock and clock.get("is_open"))
+                        if is_open or tick % 5 == 0:
+                            await asyncio.to_thread(orch.run_position_lifecycle_check)
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception:
+                        pass
+
+            monitor_task = asyncio.create_task(_monitor_loop())
+        try:
+            yield
+        finally:
+            if monitor_task is not None:
+                monitor_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await monitor_task
 
     app = FastAPI(
         title="US Swing Quant Studio API",
@@ -45,19 +89,6 @@ def create_app(
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
-    )
-
-    cfg_mgr = ConfigManager(config_path=config_path)
-    db = StorageDB(db_path=db_path)
-    loader = MarketDataLoader(cache_dir=cache_dir, mode=data_mode)
-    council = AgentCouncil()
-    broker = TradingBroker(db=db)
-    orch = QuantOrchestrator(
-        config_manager=cfg_mgr,
-        db=db,
-        data_loader=loader,
-        council=council,
-        broker=broker,
     )
 
     app.state.config_manager = cfg_mgr

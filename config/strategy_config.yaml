@@ -10,30 +10,53 @@ universe:
   - AVGO
   - NFLX
   - TSLA
+  - TSM
+  - ASML
+  - ORCL
+  - PANW
+  - CSCO
+  - FTNT
+  - ANET
   - JPM
+  - GS
+  - V
+  - MA
+  - BLK
   - LLY
-  - COST
-  - XOM
   - UNH
+  - ISRG
+  - COST
+  - WMT
+  - XOM
   - ABNB
   - CRM
-  - SNOW
   - HD
   - GE
-  - V
+  - CAT
+  - ETN
+  - LMT
   - PG
   - DIS
-  - ACN
-  - BABA
-  - PDD
-  - JD
-  - BILI
-  - TCEHY
   - ICE
-  - IBM
   - NOW
-  - U
   - INTU
+  - MCD
+  - UBER
+  - REGN
+  - GNRC
+  - DLTR
+  - LH
+  - APP
+  - CDW
+  - MRNA
+  - CBOE
+  - SN
+  - MSI
+  - AMGN
+  - TMO
+  - A
+  - OKTA
+  - DGX
   etfs:
   - SPY
   - QQQ
@@ -105,6 +128,8 @@ intraday_timing:
   max_hold_days: 30
   earnings_exit_days_before: 1
   earnings_protect_min_r: 2.0
+  trend_breakeven_trigger_r: 2.0
+  trend_exit_on_ma20_cross_50: true
 risk_execution:
   execution_mode: semi_auto
   broker_mode: paper

@@ -256,7 +256,23 @@ def get_watchlist(request: Request):
         "positions": enriched_positions,
         "orders": [o.model_dump() for o in broker.list_orders(limit=50)],
         "risk": risk.model_dump(),
+        "last_lifecycle_check": db.load_kv("last_lifecycle_check"),
     }
+
+
+@router.post("/execution/sync-alpaca")
+def sync_alpaca(request: Request):
+    try:
+        sync = request.app.state.broker.reconcile_with_alpaca()
+    except BrokerError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"sync": sync, "watchlist": get_watchlist(request)}
+
+
+@router.post("/execution/run-lifecycle")
+def run_lifecycle_check(request: Request):
+    result = request.app.state.orchestrator.run_position_lifecycle_check()
+    return {"lifecycle": result, "watchlist": get_watchlist(request)}
 
 
 @router.post("/execution/approve/{signal_id}")
@@ -278,6 +294,7 @@ def approve_signal(signal_id: str, request: Request):
             stop_price=float(sig["initial_stop_price"]),
             risk_cfg=cfg.risk_execution,
             reason=f"Semi-Auto Web 人工审批下单 ({sig['signal_type']})",
+            strategy_style=sig.get("strategy_style", "swing_3stage"),
         )
     except BrokerError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -396,6 +413,8 @@ class EtfOrderRequest(BaseModel):
     amount_usd: float | None = None
     qty: int | None = None
     bucket_override: Literal["defensive", "equity_broad"] | None = None
+    sync_to_alpaca: bool = True
+    reason: str = ""
 
 
 class EtfPlanUpdateRequest(BaseModel):
@@ -413,6 +432,15 @@ class EtfExecuteSuggestionRequest(BaseModel):
     source: Literal["pyramid", "dca", "rebalance"] = "rebalance"
     tier: int | None = None
     inject_cashflow: bool = False
+    sync_to_alpaca: bool = True
+    reason: str = ""
+    source_label: str = ""
+
+
+class EtfAutoExecuteRequest(BaseModel):
+    sync_to_alpaca: bool = True
+    sides: list[Literal["buy", "sell"]] = Field(default_factory=lambda: ["buy", "sell"])
+    reset_ledger_first: bool = False
 
 
 def _compute_live_etf_market_temp(
@@ -508,6 +536,7 @@ def get_etf_sleeve_status(request: Request, force_refresh: bool = Query(False)):
     status["data_updated_at"] = datetime.now(timezone.utc).isoformat()
     status["latest_market_date"] = str(spy_df.index[-1])[:10] if len(spy_df) > 0 else ""
     status["force_refreshed"] = force_refresh
+    status["broker_connected"] = bool(broker.use_alpaca)
     plan_view, daily_review = mgr.build_plan_and_daily_review(status, price_lookup)
     status["plan"] = plan_view
     status["daily_review"] = daily_review
@@ -562,6 +591,11 @@ def execute_etf_suggestion(payload: EtfExecuteSuggestionRequest, request: Reques
             alloc_cfg=cfg.portfolio_allocation,
             bucket_override=payload.bucket,
             market_temperature=market_temp,
+            broker=request.app.state.broker,
+            sync_to_alpaca=payload.sync_to_alpaca,
+            reason=payload.reason,
+            source=payload.source,
+            source_label=payload.source_label or payload.source,
         )
     except EtfSleeveError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -629,11 +663,90 @@ def submit_etf_sleeve_order(payload: EtfOrderRequest, request: Request):
             alloc_cfg=cfg.portfolio_allocation,
             bucket_override=payload.bucket_override,
             market_temperature=market_temp,
+            broker=request.app.state.broker,
+            sync_to_alpaca=payload.sync_to_alpaca,
+            reason=payload.reason,
+            source="manual",
+            source_label="手动下单",
         )
     except EtfSleeveError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     return {"order": order, "status": get_etf_sleeve_status(request)}
+
+
+@router.post("/etf-sleeve/reset-ledger")
+def reset_etf_sleeve_ledger(request: Request):
+    cfg = request.app.state.config_manager.load()
+    mgr = EtfSleeveManager(request.app.state.db)
+    mgr.reset_ledger_to_cash(cfg.portfolio_allocation)
+    return {"reset": True, "status": get_etf_sleeve_status(request)}
+
+
+@router.post("/etf-sleeve/auto-execute")
+def auto_execute_etf_sleeve(payload: EtfAutoExecuteRequest, request: Request):
+    cfg = request.app.state.config_manager.load()
+    broker = request.app.state.broker
+    mgr = EtfSleeveManager(request.app.state.db)
+
+    if payload.reset_ledger_first:
+        mgr.reset_ledger_to_cash(cfg.portfolio_allocation)
+
+    status = get_etf_sleeve_status(request, force_refresh=False)
+    market_temp = status.get("market_temperature")
+    executed_orders: list[dict] = []
+    skipped: list[dict] = []
+
+    for sug in status.get("daily_review") or []:
+        if sug.get("side") not in payload.sides:
+            continue
+        sym = str(sug.get("symbol", "")).strip().upper()
+        if not sym:
+            continue
+        try:
+            if sug.get("source") == "dca" and sug.get("inject_cashflow") and sug.get("side") == "buy":
+                mgr.deposit_cash(
+                    float(sug["amount_usd"]),
+                    cfg.portfolio_allocation,
+                    note=f"月度定投现金流注入 ({sym})",
+                )
+            order = mgr.submit_order(
+                symbol=sym,
+                side=sug["side"],
+                amount_usd=float(sug["amount_usd"]),
+                qty=None,
+                price=float(sug["price"]),
+                alloc_cfg=cfg.portfolio_allocation,
+                bucket_override=sug.get("bucket"),
+                market_temperature=market_temp,
+                broker=broker,
+                sync_to_alpaca=payload.sync_to_alpaca,
+                reason=str(sug.get("reason") or ""),
+                source=str(sug.get("source") or "rebalance"),
+                source_label=str(sug.get("source_label") or "策略自动执行"),
+            )
+            if sug.get("source") == "pyramid" and sug.get("tier") is not None:
+                mgr.mark_pyramid_tier_executed(int(sug["tier"]))
+            elif sug.get("source") == "dca":
+                plan = mgr.load_plan()
+                plan["dca"]["last_dca_month"] = datetime.now(timezone.utc).strftime("%Y-%m")
+                mgr.save_plan(plan)
+            executed_orders.append(order)
+        except EtfSleeveError as exc:
+            skipped.append(
+                {
+                    "symbol": sym,
+                    "source_label": sug.get("source_label", ""),
+                    "reason": str(exc),
+                }
+            )
+
+    return {
+        "executed": executed_orders,
+        "skipped": skipped,
+        "journal_path": str(request.app.state.db.db_path.parent / "etf_trade_journal.md"),
+        "status": get_etf_sleeve_status(request),
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -657,6 +770,7 @@ def _df_to_chart_payload(df, is_intraday: bool) -> list[dict]:
                 "ma5": round(float(r["ma5"]), 4),
                 "ma10": round(float(r["ma10"]), 4),
                 "ma20": round(float(r["ma20"]), 4),
+                "ma50": round(float(r["ma50"]), 4),
                 "ma60": round(float(r["ma60"]), 4),
                 "ma120": round(float(r["ma120"]), 4),
                 "ema20": round(float(r["ema20"]), 4),
@@ -783,6 +897,15 @@ def get_market_candles(
         else 0.0
     )
 
+    monthly_trend_overlay = None
+    if interval == "1D":
+        try:
+            from app.core.monthly_trend_engine import build_monthly_trend_chart_overlay
+
+            monthly_trend_overlay = build_monthly_trend_chart_overlay(df, allow_m4=True)
+        except Exception:
+            monthly_trend_overlay = None
+
     return {
         "symbol": sym,
         "name": name,
@@ -794,6 +917,7 @@ def get_market_candles(
         "change_pct": change_pct,
         "fundamentals": fundamentals,
         "candles": candles,
+        "monthly_trend_overlay": monthly_trend_overlay,
     }
 
 
@@ -1229,3 +1353,151 @@ async def screen_candidate_pool(payload: CandidateScreenRequest, request: Reques
     }
     db.save_kv("latest_candidates", result)
     return result
+
+
+# ---------------------------------------------------------------------------
+# S&P 500 + Nasdaq-100 Monthly MACD (M3/M4) + Daily MA20/50 Trend Engine
+# ---------------------------------------------------------------------------
+
+
+class MonthlyTrendScanRequest(BaseModel):
+    lookback_days: int = Field(5, ge=1, le=20)
+    allow_m4: bool = True
+    min_market_cap_b: float = Field(5.0, ge=0.0)
+    min_adv_m: float = Field(50.0, ge=0.0)
+    min_composite_score: float = Field(1.0, ge=-5.0, le=5.0)
+    auto_sync_pool: bool = False
+
+
+@router.get("/monthly-trend/latest")
+def get_latest_monthly_trend(request: Request):
+    db = request.app.state.db
+    return {
+        "scan": db.load_kv("latest_monthly_trend_scan"),
+        "universe_sync": db.load_kv("last_universe_sync"),
+    }
+
+
+@router.post("/monthly-trend/scan")
+async def run_monthly_trend_scan(payload: MonthlyTrendScanRequest, request: Request):
+    from app.core.monthly_trend_engine import (
+        scan_sp500_ndx100_monthly_trend,
+        sync_auto_universe,
+    )
+
+    cfg_mgr = request.app.state.config_manager
+    cfg = cfg_mgr.load()
+    loader = request.app.state.data_loader
+    council = request.app.state.council
+    broker = request.app.state.broker
+    db = request.app.state.db
+
+    scan = await scan_sp500_ndx100_monthly_trend(
+        loader=loader,
+        council=council,
+        broker=broker,
+        cfg=cfg,
+        db=db,
+        lookback_days=payload.lookback_days,
+        allow_m4=payload.allow_m4,
+        min_market_cap_b=payload.min_market_cap_b,
+        min_adv_m=payload.min_adv_m,
+        min_composite_score=payload.min_composite_score,
+    )
+    sync_report = None
+    if payload.auto_sync_pool:
+        sync_report = sync_auto_universe(
+            cfg=cfg,
+            config_manager=cfg_mgr,
+            loader=loader,
+            db=db,
+            matches=scan.get("matches"),
+            good_stocks=scan.get("good_stocks"),
+        )
+    return {"scan": scan, "universe_sync": sync_report}
+
+
+@router.post("/monthly-trend/sync-universe")
+def sync_monthly_trend_universe(request: Request):
+    from app.core.monthly_trend_engine import sync_auto_universe
+
+    cfg_mgr = request.app.state.config_manager
+    cfg = cfg_mgr.load()
+    loader = request.app.state.data_loader
+    db = request.app.state.db
+    latest_scan = db.load_kv("latest_monthly_trend_scan") or {}
+    report = sync_auto_universe(
+        cfg=cfg,
+        config_manager=cfg_mgr,
+        loader=loader,
+        db=db,
+        matches=latest_scan.get("matches"),
+        good_stocks=latest_scan.get("good_stocks"),
+    )
+    return {"sync": report, "stocks": cfg.universe.stocks}
+
+
+@router.post("/monthly-trend/enqueue-signal/{symbol}")
+def enqueue_monthly_trend_signal(symbol: str, request: Request):
+    import uuid
+    from app.core.intraday_timing import calculate_position_size
+    from app.schemas.models import IntradaySignal
+
+    sym = symbol.strip().upper()
+    db = request.app.state.db
+    cfg = request.app.state.config_manager.load()
+    broker = request.app.state.broker
+
+    latest_scan = db.load_kv("latest_monthly_trend_scan") or {}
+    match = next((m for m in latest_scan.get("matches") or [] if m.get("symbol") == sym), None)
+    if not match:
+        raise HTTPException(status_code=404, detail=f"未在最新月线趋势扫描结果中找到 {sym}")
+
+    risk_status = broker.get_risk_status(cfg.risk_execution)
+    current_invested = sum(p.qty * p.current_price for p in broker.list_positions())
+    base_shares, _, _ = calculate_position_size(
+        equity=risk_status.equity,
+        entry_price=float(match["close"]),
+        initial_stop_price=float(match["initial_stop_price"]),
+        risk_cfg=cfg.risk_execution,
+        current_invested_value=current_invested,
+    )
+    scale = float(match.get("size_scale") or 0.5)
+    regime_scale = float(match.get("regime_scale") or (1.0 if latest_scan.get("spy_above_ma200", True) else 0.5))
+    effective_scale = max(0.25, (scale if scale > 0 else 0.5) * regime_scale)
+    shares = max(1, int(base_shares * effective_scale)) if base_shares > 0 else 0
+    if shares <= 0:
+        raise HTTPException(status_code=400, detail=f"当前可用仓位空间不足，无法为 {sym} 分配股数")
+
+    one_r = float(match["one_r"])
+    entry_p = float(match["close"])
+    signal_desc = (
+        f"🏆 过热金叉后回踩MA20 (金叉日 {match.get('cross_date')})"
+        if match.get("signal_group") == "buy_delayed_pullback"
+        else f"日线MA20/50金叉 ({match.get('cross_date')})"
+    )
+    regime_note = " · 熊市A级半仓" if regime_scale < 1.0 else ""
+    sig = IntradaySignal(
+        id=f"mt-{uuid.uuid4().hex[:10]}",
+        run_id="monthly_trend",
+        symbol=sym,
+        asset_type="stock",
+        timeframe="1D",
+        detected_at=datetime.now(timezone.utc).isoformat(),
+        signal_type="pullback_ema",
+        entry_price=entry_p,
+        initial_stop_price=float(match["initial_stop_price"]),
+        one_r=one_r,
+        breakeven_trigger_price=float(match["breakeven_trigger_price"]),
+        scale_out_price=round(entry_p + 3.0 * one_r, 2),
+        suggested_shares=shares,
+        position_value=round(shares * entry_p, 2),
+        risk_amount=round(shares * one_r, 2),
+        composite_score=float(match.get("agent_composite_score") or 0.0),
+        win_rate_10d=0.0,
+        status="pending_approval",
+        notes=f"{match.get('monthly_label')} + {signal_desc} · {match.get('tier_label')}{regime_note}",
+        strategy_style="monthly_macd_trend",
+    )
+    db.save_signal(sig.model_dump())
+    return {"signal": sig.model_dump()}

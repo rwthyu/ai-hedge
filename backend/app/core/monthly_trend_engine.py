@@ -1,0 +1,1158 @@
+from __future__ import annotations
+
+import io
+import json
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+import httpx
+import numpy as np
+import pandas as pd
+
+from app.core.agent_council import AgentCouncil, TickerAnalysisState
+from app.core.alpaca_broker import TradingBroker
+from app.core.config_manager import ConfigManager
+from app.core.data_loader import NASDAQ100_SP500_STOCKS, MarketDataLoader
+from app.core.indicators import build_technical_snapshot
+from app.core.intraday_timing import calculate_position_size
+from app.core.pattern_matcher import find_similar_patterns
+from app.schemas.models import StrategyConfigModel
+from app.storage.database import StorageDB
+
+_CONSTITUENT_TTL_SEC = 7 * 86400.0
+_EXCLUDE_NOISY = {"SPCX", "BILI", "U", "JD", "PDD", "BABA", "TCEHY", "ARM"}
+_CORE_LEADERS = [
+    "AAPL", "MSFT", "NVDA", "AMZN", "META", "GOOGL", "AMD", "AVGO", "NFLX", "TSLA",
+    "TSM", "ASML", "ORCL", "CRM", "NOW", "INTU", "PANW", "CSCO", "FTNT", "ANET",
+    "JPM", "GS", "V", "MA", "BLK", "ICE", "LLY", "UNH", "ISRG", "COST",
+    "WMT", "HD", "MCD", "PG", "DIS", "UBER", "GE", "CAT", "ETN", "LMT", "XOM",
+]
+
+
+def _normalize_ticker(sym: str) -> str:
+    return str(sym or "").strip().upper().replace(".", "-")
+
+
+def fetch_sp500_ndx100_constituents(
+    cache_dir: Path,
+    mode: str = "auto",
+    force_refresh: bool = False,
+) -> dict[str, dict[str, Any]]:
+    """
+    Fetch and cache merged S&P 500 + Nasdaq-100 constituent universe (7-day TTL).
+    Returns dict keyed by normalized ticker symbol.
+    """
+    cache_dir = Path(cache_dir)
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    cache_file = cache_dir / "index_constituents.json"
+
+    if mode == "synthetic":
+        return {
+            sym: {"symbol": sym, "name": sym, "sector": "", "indices": ["SP500"]}
+            for sym in NASDAQ100_SP500_STOCKS[:40]
+            if sym not in _EXCLUDE_NOISY
+        }
+
+    if not force_refresh and cache_file.exists():
+        try:
+            age = time.time() - cache_file.stat().st_mtime
+            if age < _CONSTITUENT_TTL_SEC:
+                data = json.loads(cache_file.read_text(encoding="utf-8"))
+                items = data.get("items")
+                if isinstance(items, dict) and len(items) >= 400:
+                    return items
+        except Exception:
+            pass
+
+    merged: dict[str, dict[str, Any]] = {}
+    sp500_count = 0
+    ndx100_count = 0
+
+    # 1. S&P 500 constituents
+    sp_df = None
+    for url in (
+        "https://raw.githubusercontent.com/datasets/s-and-p-500-companies/main/data/constituents.csv",
+        "https://en.wikipedia.org/wiki/List_of_S%26P_500_companies",
+    ):
+        try:
+            resp = httpx.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=12.0, follow_redirects=True)
+            if resp.status_code == 200:
+                if url.endswith(".csv"):
+                    sp_df = pd.read_csv(io.StringIO(resp.text))
+                else:
+                    tables = pd.read_html(io.StringIO(resp.text))
+                    if tables:
+                        sp_df = tables[0]
+                if sp_df is not None and len(sp_df) >= 400:
+                    break
+        except Exception:
+            continue
+
+    if sp_df is not None and len(sp_df) > 0:
+        sym_col = "Symbol" if "Symbol" in sp_df.columns else sp_df.columns[0]
+        name_col = "Security" if "Security" in sp_df.columns else (sp_df.columns[1] if len(sp_df.columns) > 1 else sym_col)
+        sec_col = "GICS Sector" if "GICS Sector" in sp_df.columns else (sp_df.columns[2] if len(sp_df.columns) > 2 else None)
+        for _, row in sp_df.iterrows():
+            sym = _normalize_ticker(row[sym_col])
+            if not sym or sym == "NAN":
+                continue
+            sp500_count += 1
+            merged[sym] = {
+                "symbol": sym,
+                "name": str(row[name_col]) if name_col in row else sym,
+                "sector": str(row[sec_col]) if (sec_col and sec_col in row) else "",
+                "indices": ["SP500"],
+            }
+
+    # 2. Nasdaq-100 constituents
+    ndx_syms: list[tuple[str, str, str]] = []
+    try:
+        resp = httpx.get(
+            "https://en.wikipedia.org/wiki/Nasdaq-100",
+            headers={"User-Agent": "Mozilla/5.0"},
+            timeout=12.0,
+            follow_redirects=True,
+        )
+        if resp.status_code == 200:
+            tables = pd.read_html(io.StringIO(resp.text))
+            for tbl in tables:
+                cols = [str(c) for c in tbl.columns]
+                t_col = next((c for c in cols if c.lower() in ("ticker", "symbol")), None)
+                if t_col and len(tbl) >= 80:
+                    c_col = next((c for c in cols if "company" in c.lower() or "security" in c.lower()), None)
+                    s_col = next((c for c in cols if "sector" in c.lower() or "industry" in c.lower()), None)
+                    for _, row in tbl.iterrows():
+                        sym = _normalize_ticker(row[t_col])
+                        if sym and sym != "NAN":
+                            ndx_syms.append(
+                                (
+                                    sym,
+                                    str(row[c_col]) if c_col else sym,
+                                    str(row[s_col]) if s_col else "",
+                                )
+                            )
+                    break
+    except Exception:
+        pass
+
+    if not ndx_syms:
+        ndx_syms = [(s, s, "") for s in NASDAQ100_SP500_STOCKS[:50]]
+
+    for sym, cname, sec in ndx_syms:
+        ndx100_count += 1
+        if sym in merged:
+            if "NDX100" not in merged[sym]["indices"]:
+                merged[sym]["indices"].append("NDX100")
+        else:
+            merged[sym] = {
+                "symbol": sym,
+                "name": cname,
+                "sector": sec,
+                "indices": ["NDX100"],
+            }
+
+    if not merged:
+        for sym in _CORE_LEADERS:
+            merged[sym] = {"symbol": sym, "name": sym, "sector": "", "indices": ["SP500"]}
+
+    try:
+        cache_file.write_text(
+            json.dumps(
+                {
+                    "updated_at": datetime.now(timezone.utc).isoformat(),
+                    "sp500_count": sp500_count,
+                    "ndx100_count": ndx100_count,
+                    "total_count": len(merged),
+                    "items": merged,
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+    except Exception:
+        pass
+
+    return merged
+
+
+def compute_completed_monthly_macd(daily_df: pd.DataFrame) -> dict[str, Any]:
+    """
+    Strictly causal Monthly MACD(12, 26, 9) using completed month-end closes only.
+    - A_M3: DIF > DEA OR (DIF > 0 AND hist > prev_hist)
+    - B_M4: (DIF > DEA) OR (hist > prev_hist)  [early inflection when green bar shrinks]
+    """
+    if daily_df is None or len(daily_df) < 100:
+        return {"valid": False, "grade": "INSUFFICIENT_HISTORY", "label": "上市不足3年"}
+
+    close = daily_df["close"].astype(float).dropna()
+    if len(close) == 0:
+        return {"valid": False, "grade": "INSUFFICIENT_HISTORY", "label": "数据为空"}
+
+    m_close = close.resample("ME").last().dropna()
+    last_dt = close.index[-1]
+    if len(m_close) > 0:
+        m_last = m_close.index[-1]
+        if m_last.year == last_dt.year and m_last.month == last_dt.month and last_dt.day < 28:
+            m_completed = m_close.iloc[:-1]
+        else:
+            m_completed = m_close
+    else:
+        m_completed = m_close
+
+    if len(m_completed) < 28:
+        return {"valid": False, "grade": "INSUFFICIENT_HISTORY", "label": "上市不足3年"}
+
+    ema12 = m_completed.ewm(span=12, adjust=False).mean()
+    ema26 = m_completed.ewm(span=26, adjust=False).mean()
+    m_dif = ema12 - ema26
+    m_dea = m_dif.ewm(span=9, adjust=False).mean()
+    m_hist = m_dif - m_dea
+
+    dif_v = float(m_dif.iloc[-1])
+    dea_v = float(m_dea.iloc[-1])
+    hist_v = float(m_hist.iloc[-1])
+    prev_hist = float(m_hist.iloc[-2])
+
+    is_m3 = (dif_v > dea_v) or (dif_v > 0.0 and hist_v > prev_hist)
+    is_m4 = (dif_v > dea_v) or (hist_v > prev_hist)
+
+    if is_m3:
+        grade = "A_M3"
+        label = "A级(M3标准多头)"
+    elif is_m4:
+        grade = "B_M4"
+        label = "B级(M4绿柱缩短拐点)"
+    else:
+        grade = "BEAR"
+        label = "月线偏空"
+
+    return {
+        "valid": True,
+        "grade": grade,
+        "label": label,
+        "dif": round(dif_v, 3),
+        "dea": round(dea_v, 3),
+        "hist": round(hist_v, 3),
+        "prev_hist": round(prev_hist, 3),
+        "completed_month": str(m_completed.index[-1])[:7],
+    }
+
+
+def evaluate_daily_ma20_50_entry(
+    daily_df: pd.DataFrame,
+    spy_ret_126: float,
+    monthly_info: dict[str, Any],
+    lookback_days: int = 5,
+    pullback_window_days: int = 35,
+) -> dict[str, Any] | None:
+    """
+    Evaluate Champion two-mode daily entry after Monthly MACD filter:
+    1) Fresh MA20/50 golden cross within `lookback_days` (`comfort_full` / `momentum_half`), or
+       `watch_overheated` if extended (`dist20 > 8%` or `RSI14 >= 78`).
+    2) Delayed pullback (`delayed_pullback_full`, Champion signal): an overheated golden cross
+       occurred `lookback_days..pullback_window_days` ago, MA20 stayed > MA50 since, and today
+       pulls back to MA20 (`low <= MA20*1.02`, `close > MA20`, `dist20 <= 5%`, `RSI14 <= 68`).
+    """
+    if daily_df is None or len(daily_df) < 60:
+        return None
+
+    close = daily_df["close"].astype(float)
+    high = daily_df["high"].astype(float)
+    low = daily_df["low"].astype(float)
+    vol = daily_df["volume"].astype(float)
+
+    last_c = float(close.iloc[-1])
+    low_now = float(low.iloc[-1])
+    ma20 = close.rolling(20).mean()
+    ma50 = close.rolling(50).mean()
+    ma200 = close.rolling(200, min_periods=50).mean()
+
+    if not (pd.notna(ma20.iloc[-1]) and pd.notna(ma50.iloc[-1])):
+        return None
+
+    ma20_now = float(ma20.iloc[-1])
+    ma50_now = float(ma50.iloc[-1])
+    ma200_now = float(ma200.iloc[-1]) if pd.notna(ma200.iloc[-1]) else ma50_now
+
+    # Must currently hold MA20 > MA50 and close > MA20
+    if not (ma20_now > ma50_now and last_c > ma20_now):
+        return None
+
+    # ATR(14) & RSI(14) across series so we can inspect historical cross bar too
+    tr = pd.concat(
+        [
+            high - low,
+            (high - close.shift(1)).abs(),
+            (low - close.shift(1)).abs(),
+        ],
+        axis=1,
+    ).max(axis=1)
+    atr14 = float(tr.ewm(alpha=1.0 / 14.0, min_periods=1, adjust=False).mean().iloc[-1])
+
+    delta = close.diff()
+    rs_g = delta.clip(lower=0.0).ewm(alpha=1.0 / 14.0, adjust=False).mean()
+    rs_l = (-delta).clip(lower=0.0).ewm(alpha=1.0 / 14.0, adjust=False).mean().replace(0.0, np.nan)
+    rsi_series = (100.0 - 100.0 / (1.0 + rs_g / rs_l)).fillna(50.0)
+    rsi14 = float(rsi_series.iloc[-1])
+
+    # Find latest golden cross within pullback_window_days
+    cross_idx = None
+    search_window = max(lookback_days, pullback_window_days)
+    start_k = max(51, len(close) - max(1, search_window) - 1)
+    for k in range(start_k, len(close)):
+        if ma20.iloc[k - 1] <= ma50.iloc[k - 1] and ma20.iloc[k] > ma50.iloc[k]:
+            cross_idx = k
+    if cross_idx is None:
+        return None
+
+    days_since_cross = (len(close) - 1) - cross_idx
+    # MA20 must have stayed above MA50 continuously since the golden cross
+    if not bool((ma20.iloc[cross_idx:] > ma50.iloc[cross_idx:]).all()):
+        return None
+
+    cross_ma20 = float(ma20.iloc[cross_idx])
+    cross_dist20 = float(close.iloc[cross_idx]) / max(cross_ma20, 1e-6) - 1.0
+    cross_rsi = float(rsi_series.iloc[cross_idx])
+    cross_was_overheated = (cross_dist20 > 0.08) or (cross_rsi >= 78.0)
+
+    vol_ma20 = float(vol.tail(20).mean())
+    vol_ratio = float(vol.iloc[-1] / max(vol_ma20, 1.0))
+    adv_usd = float((close * vol).tail(20).mean())
+    dist20 = (last_c / max(ma20_now, 1e-6)) - 1.0
+
+    if days_since_cross < max(1, lookback_days):
+        if vol_ratio < 0.8:
+            return None
+        if dist20 <= 0.05 and rsi14 < 72.0:
+            entry_tier = "comfort_full"
+            tier_label = "舒适区(标准满仓)"
+            signal_group = "buy_golden_cross"
+            size_scale = 1.0
+        elif dist20 <= 0.08 and rsi14 < 78.0:
+            entry_tier = "momentum_half"
+            tier_label = "强动量区(先半仓)"
+            signal_group = "buy_golden_cross"
+            size_scale = 0.5
+        else:
+            entry_tier = "overheated_wait"
+            tier_label = "过热待回踩(盯盘)"
+            signal_group = "watch_overheated"
+            size_scale = 0.0
+    elif days_since_cross <= pullback_window_days and cross_was_overheated:
+        # Champion delayed pullback trigger: low touches within +2% of MA20, close > MA20, dist20 <= 5%, RSI <= 68
+        if low_now <= ma20_now * 1.02 and last_c > ma20_now and dist20 <= 0.05 and rsi14 <= 68.0:
+            entry_tier = "delayed_pullback_full"
+            tier_label = "过热后回踩企稳(🏆冠军买点)"
+            signal_group = "buy_delayed_pullback"
+            size_scale = 1.0
+        elif dist20 > 0.05 or rsi14 > 68.0:
+            entry_tier = "overheated_wait"
+            tier_label = "过热待回踩(盯盘中)"
+            signal_group = "watch_overheated"
+            size_scale = 0.0
+        else:
+            return None
+    else:
+        return None
+
+    init_stop = round(max(0.01, last_c - 2.0 * atr14), 2)
+    stop_pct = round(init_stop / max(last_c, 1e-6) - 1.0, 4)
+    one_r = round(max(last_c - init_stop, 0.01), 2)
+    be_price = round(last_c + 2.0 * one_r, 2)
+    ret_126 = float(last_c / float(close.iloc[-127]) - 1.0) if len(close) > 127 else 0.0
+    rs_6m = round(ret_126 - spy_ret_126, 4)
+
+    return {
+        "cross_date": str(close.index[cross_idx])[:10],
+        "days_since_cross": int(days_since_cross),
+        "cross_was_overheated": bool(cross_was_overheated),
+        "signal_group": signal_group,
+        "close": round(last_c, 2),
+        "ma20": round(ma20_now, 2),
+        "ma50": round(ma50_now, 2),
+        "ma200": round(ma200_now, 2),
+        "above_ma200": bool(last_c > ma200_now),
+        "dist_to_ma20_pct": round(dist20, 4),
+        "rsi14": round(rsi14, 1),
+        "atr14": round(atr14, 2),
+        "vol_ratio_20d": round(vol_ratio, 2),
+        "adv_usd_m": round(adv_usd / 1e6, 1),
+        "ret_6m_pct": round(ret_126, 4),
+        "rs_6m_pct": rs_6m,
+        "entry_tier": entry_tier,
+        "tier_label": tier_label,
+        "size_scale": size_scale,
+        "initial_stop_price": init_stop,
+        "stop_pct": stop_pct,
+        "one_r": one_r,
+        "breakeven_trigger_price": be_price,
+        "high_volatility_warning": abs(stop_pct) > 0.08,
+        "pullback_buy_zone": f"${round(ma20_now * 1.00, 2):.2f} ~ ${round(ma20_now * 1.04, 2):.2f}",
+        "monthly_grade": monthly_info.get("grade"),
+        "monthly_label": monthly_info.get("label"),
+        "monthly_macd": {
+            "dif": monthly_info.get("dif"),
+            "dea": monthly_info.get("dea"),
+            "hist": monthly_info.get("hist"),
+            "prev_hist": monthly_info.get("prev_hist"),
+            "completed_month": monthly_info.get("completed_month"),
+        },
+    }
+
+
+def _normalize_yf_df(raw_df: pd.DataFrame) -> pd.DataFrame:
+    df = raw_df.copy()
+    rename_map = {c: str(c).strip().lower() for c in df.columns}
+    df = df.rename(columns=rename_map)
+    for col in ("open", "high", "low", "close", "volume"):
+        if col not in df.columns:
+            return pd.DataFrame()
+    df = df[["open", "high", "low", "close", "volume"]].dropna(subset=["close", "high", "low", "volume"])
+    if isinstance(df.index, pd.DatetimeIndex) and df.index.tz is not None:
+        df.index = df.index.tz_localize(None)
+    return df
+
+
+async def scan_sp500_ndx100_monthly_trend(
+    loader: MarketDataLoader,
+    council: AgentCouncil,
+    broker: TradingBroker,
+    cfg: StrategyConfigModel,
+    db: StorageDB,
+    lookback_days: int = 5,
+    allow_m4: bool = True,
+    min_market_cap_b: float = 5.0,
+    min_adv_m: float = 50.0,
+    max_agent_evals: int = 15,
+    min_composite_score: float = 1.0,
+    pullback_window_days: int = 35,
+    max_pool_agent_evals: int = 25,
+) -> dict[str, Any]:
+    """
+    Champion Two-Stage Unified Screener (S&P 500 + Nasdaq-100):
+    - Regime Switch: When SPY <= MA200, auto-blocks B_M4 (negative expectancy PF 0.73)
+      and applies 0.5x regime sizing to A_M3 leaders.
+    - Step 1 (Good-Stock Pool): Monthly MACD + Daily uptrend (Close>MA50, MA20>MA50) + 4-School Agent gate.
+    - Step 2 (Actionable Timing): Fresh Golden Cross (<= lookback_days) + Champion Delayed Pullback
+      (overheated GC within 35d pulling back to MA20) + Overheated Watchlist.
+    """
+    spy_df = loader.load_daily_ohlcv(cfg.universe.benchmark, years=5)
+    spy_close = spy_df["close"].astype(float)
+    spy_last = float(spy_close.iloc[-1])
+    spy_ma50 = float(spy_close.rolling(50, min_periods=1).mean().iloc[-1])
+    spy_ma200 = float(spy_close.rolling(200, min_periods=1).mean().iloc[-1])
+    spy_above_ma200 = bool(spy_last > spy_ma200)
+    spy_ret_126 = float(spy_last / float(spy_close.iloc[-127]) - 1.0) if len(spy_close) > 127 else 0.0
+
+    m4_blocked_by_bear_market = bool((not spy_above_ma200) and allow_m4)
+    effective_allow_m4 = bool(allow_m4 and spy_above_ma200)
+    regime_scale = 1.0 if spy_above_ma200 else 0.5
+
+    constituents = fetch_sp500_ndx100_constituents(loader.cache_dir, mode=loader.mode)
+    tickers = sorted(t for t in constituents.keys() if t not in _EXCLUDE_NOISY)
+
+    df_map: dict[str, pd.DataFrame] = {}
+    if loader.mode == "synthetic":
+        for sym in cfg.universe.stocks:
+            if sym in _EXCLUDE_NOISY:
+                continue
+            try:
+                df_map[sym] = loader.load_daily_ohlcv(sym, years=5)
+            except Exception:
+                continue
+        tickers = list(df_map.keys())
+    else:
+        import yfinance as yf
+
+        batch_size = 100
+        for b_idx in range(0, len(tickers), batch_size):
+            batch = tickers[b_idx : b_idx + batch_size]
+            try:
+                raw = yf.download(
+                    batch,
+                    period="5y",
+                    interval="1d",
+                    auto_adjust=True,
+                    group_by="ticker",
+                    threads=True,
+                    progress=False,
+                )
+            except Exception:
+                continue
+            for sym in batch:
+                try:
+                    sub = raw[sym] if isinstance(raw.columns, pd.MultiIndex) else raw
+                    norm = _normalize_yf_df(sub)
+                    if len(norm) >= 400:
+                        df_map[sym] = norm
+                except Exception:
+                    continue
+
+    raw_pool: dict[str, tuple[dict[str, Any], pd.DataFrame]] = {}
+    raw_matches: list[tuple[dict[str, Any], pd.DataFrame]] = []
+
+    for sym, df in df_map.items():
+        if len(df) < 400:
+            continue
+        close_s = df["close"].astype(float)
+        vol_s = df["volume"].astype(float)
+        last_c = float(close_s.iloc[-1])
+        adv_usd = float((close_s * vol_s).tail(20).mean())
+        if adv_usd < min_adv_m * 1e6 or last_c < cfg.liquidity_filters.min_price_usd:
+            continue
+
+        m_info = compute_completed_monthly_macd(df)
+        if not m_info.get("valid"):
+            continue
+        grade = m_info["grade"]
+        if grade == "BEAR":
+            continue
+        if grade == "B_M4" and not effective_allow_m4:
+            continue
+
+        ma20_now = float(close_s.rolling(20).mean().iloc[-1])
+        ma50_now = float(close_s.rolling(50).mean().iloc[-1])
+        dist20 = (last_c / max(ma20_now, 1e-6)) - 1.0
+        ret_126 = float(last_c / float(close_s.iloc[-127]) - 1.0) if len(close_s) > 127 else 0.0
+        rs_6m = round(ret_126 - spy_ret_126, 4)
+        c_meta = constituents.get(sym, {"name": sym, "sector": "", "indices": ["SP500"]})
+
+        # Step 1 Pool candidate: Monthly MACD passed + daily bullish structure (Close > MA50 and MA20 > MA50)
+        if last_c > ma50_now and ma20_now > ma50_now:
+            pool_item = {
+                "symbol": sym,
+                "name": c_meta.get("name", sym),
+                "sector": c_meta.get("sector", ""),
+                "indices": c_meta.get("indices", ["SP500"]),
+                "close": round(last_c, 2),
+                "ma20": round(ma20_now, 2),
+                "ma50": round(ma50_now, 2),
+                "dist_to_ma20_pct": round(dist20, 4),
+                "adv_usd_m": round(adv_usd / 1e6, 1),
+                "rs_6m_pct": rs_6m,
+                "monthly_grade": grade,
+                "monthly_label": m_info.get("label"),
+                "in_user_pool": sym in cfg.universe.stocks,
+            }
+            raw_pool[sym] = (pool_item, df)
+
+        # Step 2 Timing match: Fresh GC or Delayed Pullback or Overheated Watchlist
+        cand = evaluate_daily_ma20_50_entry(
+            df,
+            spy_ret_126=spy_ret_126,
+            monthly_info=m_info,
+            lookback_days=lookback_days,
+            pullback_window_days=pullback_window_days,
+        )
+        if cand is not None:
+            cand["symbol"] = sym
+            cand["name"] = c_meta.get("name", sym)
+            cand["sector"] = c_meta.get("sector", "")
+            cand["indices"] = c_meta.get("indices", ["SP500"])
+            cand["in_user_pool"] = sym in cfg.universe.stocks
+            raw_matches.append((cand, df))
+
+    # Helper: market cap enrichment (>= $5B filter)
+    mcap_cache: dict[str, float | None] = {}
+
+    def _get_mcap_b(sym: str, df: pd.DataFrame) -> float | None:
+        if sym in mcap_cache:
+            return mcap_cache[sym]
+        meta = loader.load_metadata(sym, "stock", df)
+        mcap_usd = meta.market_cap_usd
+        if (mcap_usd is None or mcap_usd <= 0) and loader.mode != "synthetic":
+            try:
+                import yfinance as yf
+
+                fi = yf.Ticker(sym).fast_info
+                mcap_usd = float(getattr(fi, "market_cap", 0) or 0) or None
+            except Exception:
+                pass
+        if mcap_usd is not None and mcap_usd > 0 and mcap_usd < min_market_cap_b * 1e9:
+            mcap_cache[sym] = -1.0  # rejected
+            return -1.0
+        val = round((mcap_usd or 0.0) / 1e9, 1)
+        mcap_cache[sym] = val
+        return val
+
+    # Shared 4-School Agent Council evaluation cache (each symbol evaluated at most once)
+    eval_cache: dict[str, dict[str, Any]] = {}
+
+    async def _eval_symbol(sym: str, df: pd.DataFrame, m_grade: str) -> dict[str, Any]:
+        if sym in eval_cache:
+            return eval_cache[sym]
+        meta = loader.load_metadata(sym, "stock", df)
+        snap = build_technical_snapshot(sym, df, cfg.indicator_filters, benchmark_df=spy_df)
+        try:
+            pm = find_similar_patterns(sym, df, cfg.pattern_matching.model_copy(update={"use_dtw_rerank": False}))
+        except Exception:
+            pm = find_similar_patterns(
+                sym, df, cfg.pattern_matching.model_copy(update={"use_dtw_rerank": False, "window_days": 15})
+            )
+        news = loader.load_news_events(sym, "stock")
+        state = TickerAnalysisState(sym, meta, snap, pm, news, cfg.agent_council)
+        dec = await council.evaluate_ticker(state)
+        min_score = min_composite_score if m_grade == "A_M3" else max(2.0, min_composite_score)
+        gate_passed = (not dec.veto_reason) and (dec.composite_score >= min_score)
+        v_map = {v.agent_name: v.score for v in dec.verdicts}
+        res = {
+            "composite_score": dec.composite_score,
+            "consensus_label": dec.consensus_label,
+            "veto_reason": dec.veto_reason,
+            "gate_passed": gate_passed,
+            "agent_scores": {
+                "trend_momentum": v_map.get("trend_momentum", 0.0),
+                "value_fundamental": v_map.get("value_fundamental", 0.0),
+                "event_catalyst": v_map.get("event_catalyst", 0.0),
+                "risk_contrarian": v_map.get("risk_contrarian", 0.0),
+            },
+            "verdicts": [
+                {"agent_name": v.agent_name, "score": v.score, "stance": v.stance, "risks": v.key_risks[:2]}
+                for v in dec.verdicts
+            ],
+        }
+        eval_cache[sym] = res
+        return res
+
+    # Shortlist Step 1 pool (always include Step 2 match symbols + top RS6M A_M3/B_M4 pool leaders)
+    match_syms = {cand["symbol"] for cand, _ in raw_matches}
+    pool_sorted = sorted(
+        raw_pool.values(),
+        key=lambda pair: (
+            0 if pair[0]["symbol"] in match_syms else 1,
+            0 if pair[0]["monthly_grade"] == "A_M3" else 1,
+            -pair[0]["rs_6m_pct"],
+        ),
+    )
+    pool_shortlist = pool_sorted[: max(max_pool_agent_evals, len(match_syms))]
+
+    match_by_sym = {cand["symbol"]: cand for cand, _ in raw_matches}
+    good_stocks: list[dict[str, Any]] = []
+    synthetic_fallback_pool: list[dict[str, Any]] = []
+
+    for p_item, df in pool_shortlist:
+        sym = p_item["symbol"]
+        mcap_b = _get_mcap_b(sym, df)
+        if mcap_b is not None and mcap_b < 0:
+            continue
+        p_item["market_cap_b"] = mcap_b or 0.0
+        ev = await _eval_symbol(sym, df, p_item["monthly_grade"])
+        p_item["agent_composite_score"] = ev["composite_score"]
+        p_item["agent_consensus"] = ev["consensus_label"]
+        p_item["agent_veto_reason"] = ev["veto_reason"]
+        p_item["agent_gate_passed"] = ev["gate_passed"]
+        p_item["agent_scores"] = ev["agent_scores"]
+        m_cand = match_by_sym.get(sym)
+        if m_cand is not None:
+            p_item["timing_status"] = m_cand["signal_group"]
+            p_item["timing_label"] = m_cand["tier_label"]
+        else:
+            p_item["timing_status"] = "in_uptrend_hold"
+            p_item["timing_label"] = "多头趋势盯盘中"
+        if ev["gate_passed"]:
+            good_stocks.append(p_item)
+        else:
+            synthetic_fallback_pool.append(p_item)
+
+    if not good_stocks and loader.mode == "synthetic" and synthetic_fallback_pool:
+        good_stocks = synthetic_fallback_pool[:10]
+
+    good_stocks.sort(
+        key=lambda x: (
+            0 if str(x.get("timing_status", "")).startswith("buy_") else (1 if x.get("timing_status") == "watch_overheated" else 2),
+            -(x.get("agent_composite_score") or 0.0),
+            -(x.get("rs_6m_pct") or 0.0),
+        )
+    )
+
+    # Filter and enrich Step 2 matches
+    filtered_matches: list[tuple[dict[str, Any], pd.DataFrame]] = []
+    for cand, df in raw_matches:
+        sym = cand["symbol"]
+        mcap_b = _get_mcap_b(sym, df)
+        if mcap_b is not None and mcap_b < 0:
+            continue
+        cand["market_cap_b"] = mcap_b or 0.0
+        filtered_matches.append((cand, df))
+
+    # Prioritize Champion Delayed Pullback > Fresh Golden Cross > Overheated Watchlist, then A_M3, then RS6M
+    group_prio = {"buy_delayed_pullback": 0, "buy_golden_cross": 1, "watch_overheated": 2}
+    filtered_matches.sort(
+        key=lambda pair: (
+            group_prio.get(pair[0]["signal_group"], 3),
+            0 if pair[0]["monthly_grade"] == "A_M3" else 1,
+            -pair[0]["rs_6m_pct"],
+        )
+    )
+
+    risk_status = broker.get_risk_status(cfg.risk_execution)
+    current_invested = sum(p.qty * p.current_price for p in broker.list_positions())
+
+    final_items: list[dict[str, Any]] = []
+    for idx, (cand, df) in enumerate(filtered_matches):
+        sym = cand["symbol"]
+        if idx < max_agent_evals or sym in eval_cache:
+            ev = await _eval_symbol(sym, df, cand["monthly_grade"])
+            cand["agent_composite_score"] = ev["composite_score"]
+            cand["agent_consensus"] = ev["consensus_label"]
+            cand["agent_veto_reason"] = ev["veto_reason"]
+            cand["agent_gate_passed"] = ev["gate_passed"]
+            cand["agent_scores"] = ev["agent_scores"]
+            cand["agent_verdicts"] = ev["verdicts"]
+        else:
+            cand["agent_composite_score"] = None
+            cand["agent_consensus"] = "not_evaluated"
+            cand["agent_veto_reason"] = None
+            cand["agent_gate_passed"] = False
+            cand["agent_scores"] = {}
+            cand["agent_verdicts"] = []
+
+        base_shares, _, _ = calculate_position_size(
+            equity=risk_status.equity,
+            entry_price=cand["close"],
+            initial_stop_price=cand["initial_stop_price"],
+            risk_cfg=cfg.risk_execution,
+            current_invested_value=current_invested,
+        )
+        effective_scale = float(cand["size_scale"]) * regime_scale
+        scaled_shares = int(base_shares * effective_scale) if (cand["agent_gate_passed"] and effective_scale > 0) else 0
+        cand["regime_scale"] = regime_scale
+        cand["suggested_shares"] = scaled_shares
+        cand["suggested_position_usd"] = round(scaled_shares * cand["close"], 2)
+        final_items.append(cand)
+
+    buy_delayed_pullback = [x for x in final_items if x.get("signal_group") == "buy_delayed_pullback"]
+    buy_golden_cross = [x for x in final_items if x.get("signal_group") == "buy_golden_cross"]
+    watch_overheated = [x for x in final_items if x.get("signal_group") == "watch_overheated"]
+
+    payload = {
+        "scanned_at": datetime.now(timezone.utc).isoformat(),
+        "as_of_date": str(spy_df.index[-1])[:10] if len(spy_df) > 0 else "",
+        "universe_scanned": len(df_map),
+        "constituents_total": len(constituents),
+        "lookback_days": lookback_days,
+        "pullback_window_days": pullback_window_days,
+        "allow_m4": allow_m4,
+        "effective_allow_m4": effective_allow_m4,
+        "m4_blocked_by_bear_market": m4_blocked_by_bear_market,
+        "regime_scale": regime_scale,
+        "min_composite_score": min_composite_score,
+        "spy_close": round(spy_last, 2),
+        "spy_ma50": round(spy_ma50, 2),
+        "spy_ma200": round(spy_ma200, 2),
+        "spy_above_ma200": spy_above_ma200,
+        "macro_warning": (
+            ""
+            if spy_above_ma200
+            else (
+                f"SPY (${spy_last:.2f}) 位于 MA200 (${spy_ma200:.2f}) 下方：已自动屏蔽 B 级(M4)负期望抄底，"
+                "仅允许 A 级(M3)逆势强股半仓(0.5x，最多4仓)，其余闲置资金停泊 SGOV。"
+            )
+        ),
+        "strategy_rules_summary": "实测冠军规则（7.5年 CAGR +14.95% · MaxDD -21.56% · Sharpe 0.90）：月线MACD(A级M3) + 4流派门禁 → 首次金叉 & 过热后35日内回踩MA20",
+        "good_stocks_count": len(good_stocks),
+        "good_stocks": good_stocks,
+        "buy_delayed_pullback": buy_delayed_pullback,
+        "buy_golden_cross": buy_golden_cross,
+        "watch_overheated": watch_overheated,
+        "matches_count": len(final_items),
+        "matches": final_items,
+    }
+    db.save_kv("latest_monthly_trend_scan", payload)
+    return payload
+
+
+def sync_auto_universe(
+    cfg: StrategyConfigModel,
+    config_manager: ConfigManager,
+    loader: MarketDataLoader,
+    db: StorageDB,
+    matches: list[dict[str, Any]] | None = None,
+    good_stocks: list[dict[str, Any]] | None = None,
+    target_size: int = 40,
+) -> dict[str, Any]:
+    """
+    Maintain a clean, auto-updated S&P 500 + Nasdaq-100 core watchlist:
+    - Removes non-stock/low-liquidity/short-history junk unless currently held.
+    - Promotes Step 2 actionable matches first, then Step 1 good_stocks, then core leaders.
+    """
+    open_syms = {str(p.get("symbol", "")).upper() for p in db.list_positions()}
+    old_stocks = [s.upper() for s in cfg.universe.stocks]
+
+    removed: list[str] = []
+    kept: list[str] = []
+    for sym in old_stocks:
+        if sym in _EXCLUDE_NOISY and sym not in open_syms:
+            removed.append(sym)
+            continue
+        if sym not in kept:
+            kept.append(sym)
+
+    added: list[str] = []
+    # 1. Promote Step 2 actionable matches (prioritize buy signals that passed agent gate)
+    sorted_matches = sorted(
+        matches or [],
+        key=lambda m: (
+            0 if m.get("agent_gate_passed") else 1,
+            0 if str(m.get("signal_group", "")).startswith("buy_") else 1,
+        ),
+    )
+    for m in sorted_matches:
+        sym = str(m.get("symbol", "")).upper()
+        if sym and sym not in _EXCLUDE_NOISY and sym not in kept and len(kept) < target_size:
+            kept.append(sym)
+            added.append(sym)
+
+    # 2. Promote Step 1 Monthly MACD + 4-School good stocks
+    for g in good_stocks or []:
+        sym = str(g.get("symbol", "")).upper()
+        if sym and sym not in _EXCLUDE_NOISY and sym not in kept and len(kept) < target_size:
+            kept.append(sym)
+            added.append(sym)
+
+    # 3. Backfill with curated cross-sector S&P 500 + Nasdaq-100 core leaders
+    for sym in _CORE_LEADERS:
+        if sym not in kept and len(kept) < target_size:
+            kept.append(sym)
+            added.append(sym)
+
+    cfg.universe.stocks = kept
+    config_manager.save(cfg)
+
+    report = {
+        "synced_at": datetime.now(timezone.utc).isoformat(),
+        "total_stocks": len(kept),
+        "added": added,
+        "removed": removed,
+        "stocks": kept,
+    }
+    db.save_kv("last_universe_sync", report)
+    return report
+
+
+def build_monthly_trend_chart_overlay(
+    daily_df: pd.DataFrame,
+    allow_m4: bool = True,
+) -> dict[str, Any]:
+    """
+    Build strictly causal Monthly MACD (M3/M4) + Daily MA20/50 Buy/Sell markers,
+    stepped Stop-Loss lines (2xATR initial -> +2.0R breakeven -> MA20<MA50 exit),
+    and click-to-inspect historical win rate & profit factor statistics for the main chart.
+    """
+    if daily_df is None or len(daily_df) < 60:
+        return {"enabled": False, "summary": {}, "trades": [], "signals": [], "stop_line": [], "stop_segments": []}
+
+    df = daily_df.copy()
+    if isinstance(df.index, pd.DatetimeIndex) and df.index.tz is not None:
+        df.index = df.index.tz_localize(None)
+
+    close = df["close"].astype(float)
+    open_s = df["open"].astype(float)
+    high = df["high"].astype(float)
+    low = df["low"].astype(float)
+    dates = df.index
+    date_strs = [str(d)[:10] for d in dates]
+
+    ma20 = close.rolling(20, min_periods=1).mean().to_numpy(dtype=float)
+    ma50 = close.rolling(50, min_periods=1).mean().to_numpy(dtype=float)
+    tr = pd.concat(
+        [
+            high - low,
+            (high - close.shift(1)).abs(),
+            (low - close.shift(1)).abs(),
+        ],
+        axis=1,
+    ).max(axis=1)
+    atr14 = tr.ewm(alpha=1.0 / 14.0, min_periods=1, adjust=False).mean().bfill().fillna(0.0).to_numpy(dtype=float)
+
+    delta = close.diff()
+    rs_g = delta.clip(lower=0.0).ewm(alpha=1.0 / 14.0, adjust=False).mean()
+    rs_l = (-delta).clip(lower=0.0).ewm(alpha=1.0 / 14.0, adjust=False).mean().replace(0.0, np.nan)
+    rsi14 = (100.0 - 100.0 / (1.0 + rs_g / rs_l)).fillna(50.0).to_numpy(dtype=float)
+
+    # Strictly causal Monthly MACD(12, 26, 9): shift by 1 completed month
+    m_close = close.resample("ME").last().dropna()
+    if len(m_close) >= 28:
+        ema12 = m_close.ewm(span=12, adjust=False).mean()
+        ema26 = m_close.ewm(span=26, adjust=False).mean()
+        m_dif_raw = ema12 - ema26
+        m_dea_raw = m_dif_raw.ewm(span=9, adjust=False).mean()
+        m_hist_raw = m_dif_raw - m_dea_raw
+
+        # Completed month M applies starting day 1 of month M+1 (strictly causal, matches compute_completed_monthly_macd)
+        next_month_start = m_dif_raw.index + pd.offsets.MonthBegin(1)
+        m_dif = pd.Series(m_dif_raw.to_numpy(), index=next_month_start).reindex(dates, method="ffill").to_numpy(dtype=float)
+        m_dea = pd.Series(m_dea_raw.to_numpy(), index=next_month_start).reindex(dates, method="ffill").to_numpy(dtype=float)
+        m_hist = pd.Series(m_hist_raw.to_numpy(), index=next_month_start).reindex(dates, method="ffill").to_numpy(dtype=float)
+        m_hist_prev = pd.Series(m_hist_raw.shift(1).to_numpy(), index=next_month_start).reindex(dates, method="ffill").to_numpy(dtype=float)
+        has_monthly = True
+    else:
+        m_dif = np.full(len(df), np.nan)
+        m_dea = np.full(len(df), np.nan)
+        m_hist = np.full(len(df), np.nan)
+        m_hist_prev = np.full(len(df), np.nan)
+        has_monthly = False
+
+    # Current completed month status for header display
+    cur_m_info = compute_completed_monthly_macd(df)
+
+    cost_rt = 0.0012  # 12 bps roundtrip
+    c_arr = close.to_numpy(dtype=float)
+    o_arr = open_s.to_numpy(dtype=float)
+    h_arr = high.to_numpy(dtype=float)
+    l_arr = low.to_numpy(dtype=float)
+
+    trades: list[dict[str, Any]] = []
+    signals: list[dict[str, Any]] = []
+    stop_by_time: dict[str, float | None] = {}
+    stop_segments: list[dict[str, Any]] = []
+    active_stop_points: list[dict[str, Any]] = []
+    closed_rets: list[float] = []
+
+    active_trade: dict[str, Any] | None = None
+    pending_overheated_gc_i = -100
+    start_i = 55
+
+    for i in range(start_i, len(df)):
+        d_str = date_strs[i]
+        c_val = float(c_arr[i])
+        o_val = float(o_arr[i])
+        h_val = float(h_arr[i])
+        l_val = float(l_arr[i])
+
+        if active_trade is not None:
+            active_trade["hold_days"] += 1
+            cur_stop = float(active_trade["current_stop"])
+            entry_p = float(active_trade["entry_price"])
+            one_r = float(active_trade["one_r"])
+
+            exit_price: float | None = None
+            exit_reason = ""
+            is_stop = False
+
+            if l_val <= cur_stop:
+                exit_price = round(min(o_val, cur_stop), 2)
+                exit_reason = "保本止损" if cur_stop >= entry_p - 1e-6 else "2×ATR 初始止损"
+                is_stop = True
+            else:
+                if h_val >= entry_p + 2.0 * one_r and cur_stop < entry_p:
+                    cur_stop = round(entry_p, 2)
+                    active_trade["current_stop"] = cur_stop
+                    active_trade["breakeven_reached"] = True
+                if ma20[i] < ma50[i]:
+                    exit_price = round(c_val, 2)
+                    exit_reason = "MA20/50 死叉离场"
+
+            stop_val = round(cur_stop, 2)
+            stop_by_time[d_str] = stop_val
+            if not active_stop_points or active_stop_points[-1]["time"] != d_str:
+                active_stop_points.append({"time": d_str, "value": stop_val})
+
+            if exit_price is not None:
+                ret_pct = round((exit_price / max(entry_p, 1e-6) - 1.0) - cost_rt, 4)
+                r_mult = round(((exit_price - entry_p) / max(one_r, 0.01)), 2)
+                closed_rets.append(ret_pct)
+                active_trade["status"] = "closed"
+                active_trade["exit_time"] = d_str
+                active_trade["exit_price"] = exit_price
+                active_trade["exit_reason"] = exit_reason
+                active_trade["return_pct"] = ret_pct
+                active_trade["r_multiple"] = r_mult
+                trades.append(active_trade)
+
+                signals.append(
+                    {
+                        "time": d_str,
+                        "kind": "sell",
+                        "price": exit_price,
+                        "is_stop": is_stop,
+                        "text": "止损 S" if is_stop else "死叉 S",
+                        "trade_id": active_trade["id"],
+                    }
+                )
+                stop_segments.append(
+                    {
+                        "trade_id": active_trade["id"],
+                        "is_open": False,
+                        "points": active_stop_points,
+                    }
+                )
+                active_stop_points = []
+                if i + 1 < len(df):
+                    stop_by_time.setdefault(date_strs[i + 1], None)
+                active_trade = None
+            continue
+
+        # Flat: track overheated golden cross state even if monthly MACD turns M3/M4 shortly after
+        if ma20[i] < ma50[i]:
+            pending_overheated_gc_i = -100
+
+        dist20 = (c_val / max(ma20[i], 1e-6)) - 1.0
+        r14 = float(rsi14[i])
+        is_gc = (ma20[i - 1] <= ma50[i - 1]) and (ma20[i] > ma50[i]) and (c_val > ma20[i])
+        if is_gc and (dist20 > 0.08 or r14 >= 78.0):
+            pending_overheated_gc_i = i
+
+        if has_monthly:
+            if np.isnan(m_dif[i]) or np.isnan(m_dea[i]):
+                continue
+            is_m3 = (m_dif[i] > m_dea[i]) or (m_dif[i] > 0.0 and m_hist[i] > m_hist_prev[i])
+            is_m4 = (m_dif[i] > m_dea[i]) or (m_hist[i] > m_hist_prev[i])
+            if not (is_m3 or (allow_m4 and is_m4)):
+                continue
+            m_grade = "A_M3" if is_m3 else "B_M4"
+            m_label = "A级(M3标准多头)" if is_m3 else "B级(M4拐点)"
+        else:
+            # Fallback if < 28 months history: still show MA20/50 crosses clearly marked
+            m_grade = "MA_ONLY"
+            m_label = "历史不足3年(仅MA20/50)"
+
+        trigger_tier: str | None = None
+        trigger_tier_label = ""
+        signal_text = "买 B"
+
+        if is_gc:
+            if dist20 <= 0.05 and r14 < 72.0:
+                trigger_tier = "comfort_full"
+                trigger_tier_label = "舒适区(满仓)"
+            elif dist20 <= 0.08 and r14 < 78.0:
+                trigger_tier = "momentum_half"
+                trigger_tier_label = "强动量(半仓)"
+            else:
+                pending_overheated_gc_i = i
+        elif (
+            0 < i - pending_overheated_gc_i <= 35
+            and ma20[i] > ma50[i]
+            and l_arr[i] <= ma20[i] * 1.02
+            and c_val > ma20[i]
+            and dist20 <= 0.05
+            and r14 <= 68.0
+        ):
+            trigger_tier = "delayed_pullback_full"
+            trigger_tier_label = "过热后回踩(🏆冠军买点)"
+            signal_text = "回踩 B"
+            pending_overheated_gc_i = -100
+
+        if trigger_tier is not None:
+            entry_p = round(c_val, 2)
+            a_val = max(float(atr14[i]), entry_p * 0.005)
+            init_stop = round(max(0.01, entry_p - 2.0 * a_val), 2)
+            one_r = round(max(entry_p - init_stop, 0.01), 2)
+            be_price = round(entry_p + 2.0 * one_r, 2)
+
+            # Strictly causal prior stats before this buy point
+            prior_n = len(closed_rets)
+            if prior_n > 0:
+                p_arr = np.array(closed_rets, dtype=float)
+                p_wr = round(float((p_arr > 0).mean()), 4)
+                p_wins = float(p_arr[p_arr > 0].sum())
+                p_losses = float(abs(p_arr[p_arr < 0].sum()))
+                p_pf = round(min(9.99, p_wins / p_losses) if p_losses > 0 else (9.99 if p_wins > 0 else 0.0), 2)
+            else:
+                p_wr = None
+                p_pf = None
+
+            tid = f"tr-{len(trades) + 1}"
+            active_trade = {
+                "id": tid,
+                "entry_time": d_str,
+                "entry_price": entry_p,
+                "initial_stop": init_stop,
+                "current_stop": init_stop,
+                "stop_pct": round(init_stop / max(entry_p, 1e-6) - 1.0, 4),
+                "one_r": one_r,
+                "breakeven_trigger_price": be_price,
+                "breakeven_reached": False,
+                "monthly_grade": m_grade,
+                "monthly_label": m_label,
+                "dist_to_ma20_pct": round(dist20, 4),
+                "rsi14": round(r14, 1),
+                "entry_tier": trigger_tier,
+                "tier_label": trigger_tier_label,
+                "prior_trades_count": prior_n,
+                "prior_win_rate": p_wr,
+                "prior_profit_factor": p_pf,
+                "hold_days": 0,
+                "status": "open",
+                "exit_time": None,
+                "exit_price": None,
+                "exit_reason": None,
+                "return_pct": None,
+                "r_multiple": None,
+            }
+            stop_by_time[d_str] = init_stop
+            active_stop_points = [{"time": d_str, "value": init_stop}]
+            signals.append(
+                {
+                    "time": d_str,
+                    "kind": "buy",
+                    "price": entry_p,
+                    "entry_tier": trigger_tier,
+                    "text": signal_text,
+                    "trade_id": tid,
+                }
+            )
+
+    active_stop_price: float | None = None
+    if active_trade is not None:
+        last_c = round(float(c_arr[-1]), 2)
+        ep = float(active_trade["entry_price"])
+        active_trade["unrealized_pct"] = round((last_c / max(ep, 1e-6) - 1.0), 4)
+        active_trade["unrealized_r"] = round((last_c - ep) / max(float(active_trade["one_r"]), 0.01), 2)
+        active_stop_price = float(active_trade["current_stop"])
+        trades.append(active_trade)
+        if active_stop_points:
+            stop_segments.append(
+                {
+                    "trade_id": active_trade["id"],
+                    "is_open": True,
+                    "points": active_stop_points,
+                }
+            )
+
+    closed_trades = [t for t in trades if t["status"] == "closed"]
+    c_arr_rets = np.array([t["return_pct"] for t in closed_trades], dtype=float) if closed_trades else np.array([], dtype=float)
+    wins_arr = c_arr_rets[c_arr_rets > 0]
+    loss_arr = c_arr_rets[c_arr_rets < 0]
+    win_rate = round(float((c_arr_rets > 0).mean()), 4) if len(c_arr_rets) > 0 else 0.0
+    wins_sum = float(wins_arr.sum()) if len(wins_arr) > 0 else 0.0
+    loss_sum = float(abs(loss_arr.sum())) if len(loss_arr) > 0 else 0.0
+    pf = round(min(9.99, wins_sum / loss_sum) if loss_sum > 0 else (9.99 if wins_sum > 0 else 0.0), 2)
+    avg_win = round(float(wins_arr.mean()), 4) if len(wins_arr) > 0 else 0.0
+    avg_loss = round(float(loss_arr.mean()), 4) if len(loss_arr) > 0 else 0.0
+    avg_ret = round(float(c_arr_rets.mean()), 4) if len(c_arr_rets) > 0 else 0.0
+    avg_r = round(float(np.mean([t["r_multiple"] for t in closed_trades])), 2) if closed_trades else 0.0
+    avg_hold = round(float(np.mean([t["hold_days"] for t in closed_trades])), 1) if closed_trades else 0.0
+
+    summary = {
+        "total_trades": len(trades),
+        "closed_trades": len(closed_trades),
+        "open_trades": 1 if active_trade is not None else 0,
+        "win_rate": win_rate,
+        "profit_factor": pf,
+        "avg_win_pct": avg_win,
+        "avg_loss_pct": avg_loss,
+        "avg_return_pct": avg_ret,
+        "avg_r": avg_r,
+        "avg_hold_days": avg_hold,
+        "current_monthly_grade": cur_m_info.get("grade"),
+        "current_monthly_label": cur_m_info.get("label"),
+        "completed_month": cur_m_info.get("completed_month"),
+        "active_stop_price": active_stop_price,
+    }
+
+    stop_line = [
+        {"time": t, "value": v} if v is not None else {"time": t}
+        for t, v in sorted(stop_by_time.items(), key=lambda kv: kv[0])
+    ]
+
+    return {
+        "enabled": True,
+        "summary": summary,
+        "trades": trades,
+        "signals": signals,
+        "stop_line": stop_line,
+        "stop_segments": stop_segments,
+    }

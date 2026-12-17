@@ -117,6 +117,11 @@ def _extract_brand_aliases(symbol: str, company_name: str = "") -> tuple[list[st
         "NFLX": ["Netflix"],
         "ABNB": ["Airbnb"],
         "LLY": ["Eli Lilly", "Lilly"],
+        "MCD": ["McDonald's", "McDonald"],
+        "SBUX": ["Starbucks"],
+        "WMT": ["Walmart"],
+        "KO": ["Coca-Cola"],
+        "NKE": ["Nike"],
     }
     for term in _en_fallback.get(sym, []):
         if term.lower() not in {t.lower() for t in en_terms}:
@@ -171,6 +176,155 @@ def _is_relevant_to_symbol(
         return True
 
     return False
+
+
+# Pagination / quote / boilerplate / non-thesis pages that should never appear in forum feeds
+_FORUM_NOISE_PATTERNS = re.compile(
+    r"(^page\s+\d+\s*\||第\s*\d+\s*页\s*\||company\s+sentiment\s+and\s+research\s+comments|"
+    r"stock\s+price,\s*trades\s*&\s*news|股票股价[_｜|]行情|行情[_｜|]走势图|"
+    r"^login\s*[-–|]|^sign\s*in\b|nfl\s+draft|college\s+football|happy\s+meal\s+toy|naruto-themed|uno\s+flip)",
+    re.IGNORECASE,
+)
+
+# Pure cheer / low-effort water phrases
+_LOW_EFFORT_ZH_RE = re.compile(
+    r"^(为啥呢|为什么呢?|加油啊?|冲啊?|牛逼|卧槽|完了|救命|怎么办|起飞了?|跌麻了|稳了|来了|打卡|签到|哈哈+|呵呵+|无语|真香|垃圾)[！!？?。.~…\s]*$"
+)
+
+# Strip ticker boilerplate like "$麦当劳(MCD)$", "(NYSE:MCD)", "(MCD.US)", "$MCD" before measuring real content
+_TICKER_BOILERPLATE_RE = re.compile(
+    r"(\$\s*[^$\n]{1,24}\([A-Za-z0-9._-]{1,10}\)\s*\$|"
+    r"\(\s*(?:NYSE|NASDAQ|NYSEARCA|AMEX|US)?[:\s]*[A-Za-z]{1,6}(?:\.US|\.N|\.O)?\s*\)|"
+    r"\$[A-Za-z]{1,6}\b|#[A-Za-z0-9_\u4e00-\u9fff]{1,16}\b|"
+    r"【[^】]{1,16}】)",
+    re.IGNORECASE,
+)
+
+# Substantive investment / thesis / valuation / technical / catalyst signals
+_THESIS_KEYWORDS = (
+    # English investment / thesis / valuation / technical signals
+    "stock", "shares", "valuation", "earnings", "revenue", "margin", "guidance", "dividend",
+    "buy", "sell", "hold", "rating", "target", "upgrade", "downgrade", "bull", "bear",
+    "moat", "compounder", "undervalued", "overvalued", "fair value", "dcf", "pe ", "p/e",
+    "eps", "fcf", "cash flow", "thesis", "conviction", "breakout", "support", "resistance",
+    "pullback", "entry", "slump", "rebound", "rally", "outperform", "risk", "growth",
+    "quarter", "q1", "q2", "q3", "q4", "franchise", "capex", "buyback",
+    "10-k", "13f", "portfolio", "yield", "long-term", "value", "investment", "investor",
+    # Chinese investment / thesis / valuation / technical signals
+    "评级", "目标价", "估值", "财报", "业绩", "营收", "利润", "毛利", "分红", "股息",
+    "买入", "卖出", "持有", "看多", "看空", "增持", "减持", "研报", "护城河", "基本面",
+    "逻辑", "分析", "观点", "突破", "支撑", "压力", "回调", "反弹", "抄底", "止盈",
+    "止损", "走势", "周期", "风险", "预期", "增长", "下滑", "竞争", "加盟", "扩张",
+    "现金流", "回购", "市盈率", "性价比", "配置", "仓位", "波段", "长线", "投资",
+)
+
+_HIGH_SIGNAL_PLATFORMS = {
+    "Seeking Alpha",
+    "Reddit 投研",
+    "Investing.com",
+    "Motley Fool",
+    "Substack 专栏",
+}
+
+
+def _strip_ticker_boilerplate(text: str) -> str:
+    cleaned = _TICKER_BOILERPLATE_RE.sub(" ", text or "")
+    cleaned = re.sub(r"[\s\-–—|:：,，.。!！?？]+", " ", cleaned).strip()
+    return cleaned
+
+
+def _is_substantive_forum_post(
+    title: str,
+    summary: str,
+    platform: str,
+    symbol: str,
+) -> bool:
+    """Reject empty/low-effort water posts, pagination pages, and non-investment chatter in BOTH new & hot feeds."""
+    raw_title = (title or "").strip()
+    raw_summary = (summary or "").strip()
+    if not raw_title:
+        return False
+
+    combined = f"{raw_title} {raw_summary}".strip()
+    if _FORUM_NOISE_PATTERNS.search(raw_title) or _FORUM_NOISE_PATTERNS.search(combined):
+        return False
+
+    core_title = _strip_ticker_boilerplate(raw_title)
+    core_summary = _strip_ticker_boilerplate(raw_summary)
+    if not core_title:
+        return False
+
+    # Reject pure low-effort Chinese cheer/complaint lines (e.g. "$麦当劳(MCD)$ 为啥呢，加油啊")
+    if _LOW_EFFORT_ZH_RE.match(core_title) and len(core_summary) < 25:
+        return False
+
+    is_zh = _has_chinese(core_title)
+    # Minimum substantive content length (after removing ticker tags)
+    if is_zh:
+        if len(core_title) < 10 and len(core_summary) < 25:
+            return False
+    else:
+        if len(core_title) < 24 and len(core_summary) < 40:
+            return False
+
+    low = combined.lower()
+    thesis_hits = sum(1 for kw in _THESIS_KEYWORDS if kw in low)
+
+    # Social/community feeds (老虎社区 / 雪球 / X / Substack) must show real investment/opinion signal
+    if platform in ("老虎社区", "X (Twitter)", "雪球", "Substack 专栏"):
+        if thesis_hits == 0:
+            return False
+        # For noisy short-post platforms, require either decent summary OR a clear multi-clause title
+        if platform in ("老虎社区", "X (Twitter)") and len(core_summary) < 20:
+            if is_zh and len(core_title) < 16:
+                return False
+            if not is_zh and len(core_title) < 40:
+                return False
+    else:
+        # Even for research platforms, require at least 1 thesis keyword OR substantial body/title
+        if thesis_hits == 0 and len(core_title) < 32 and len(core_summary) < 40:
+            return False
+
+    return True
+
+
+def _score_forum_post_quality(item: dict) -> float:
+    """Deterministic quality score so '热帖' prioritizes substantive thesis & opinions over chatter."""
+    title = item.get("title") or ""
+    summary = item.get("summary") or ""
+    platform = item.get("platform") or ""
+    low = f"{title} {summary}".lower()
+
+    core_title = _strip_ticker_boilerplate(title)
+    core_summary = _strip_ticker_boilerplate(summary)
+
+    score = 0.0
+    # 1. Substantive summary presence is a strong quality signal
+    if len(core_summary) >= 80:
+        score += 35.0
+    elif len(core_summary) >= 30:
+        score += 20.0
+
+    # 2. Title depth (capped so overly long clickbait doesn't dominate)
+    score += min(len(core_title), 90) * 0.25
+
+    # 3. Investment thesis keyword density
+    thesis_hits = sum(1 for kw in _THESIS_KEYWORDS if kw in low)
+    score += min(thesis_hits, 6) * 8.0
+
+    # 4. High-signal research community bonus
+    if platform in _HIGH_SIGNAL_PLATFORMS:
+        score += 18.0
+    elif platform in ("富途牛牛", "雪球"):
+        score += 8.0
+
+    # 5. Mild recency bonus (within 180 days)
+    pub_ts = float(item.get("published_ts") or 0.0)
+    if pub_ts > 0:
+        age_days = max(0.0, (time.time() - pub_ts) / 86400.0)
+        score += max(0.0, 15.0 - age_days * 0.08)
+
+    return round(score, 2)
 
 
 def _infer_sentiment(text: str) -> Literal["positive", "neutral", "negative"]:
@@ -475,7 +629,7 @@ def get_symbol_forum(
     en_names, zh_names = _extract_brand_aliases(sym, company_name)
     safe_days = min(max(1, max_age_days), 365)
     window_tag = "when:30d" if sort == "new" else "when:180d"
-    cache_key = (sym, f"forum_v4_{sort}_{safe_days}")
+    cache_key = (sym, f"forum_v5_{sort}_{safe_days}")
     now_ts = time.monotonic()
     if not refresh and cache_key in _FEED_CACHE:
         ts, payload = _FEED_CACHE[cache_key]
@@ -483,12 +637,15 @@ def get_symbol_forum(
             return payload
 
     primary_en = en_names[0] if en_names else sym
-    en_term = f'("{primary_en}" OR "{sym} stock" OR "${sym}")'
+    en_term = f'("{primary_en}" OR "{sym} stock" OR "NYSE:{sym}" OR "NASDAQ:{sym}" OR "${sym}")'
+    en_finance_term = f'("{primary_en}" OR "{sym} stock" OR "${sym}") (stock OR valuation OR earnings OR thesis OR moat OR dividend OR target OR breakout OR buy OR sell)'
     zh_term = f'("{zh_names[0]}" OR "{primary_en}")' if zh_names else f'("{primary_en}" "{sym}")'
+    zh_thesis_term = f"{zh_term} (估值 OR 财报 OR 业绩 OR 评级 OR 目标价 OR 护城河 OR 逻辑 OR 买入 OR 看多 OR 看空 OR 分红 OR 基本面 OR 分析)"
 
     buckets: list[list[dict]] = []
     if mode in ("auto", "live"):
-        with ThreadPoolExecutor(max_workers=5) as pool:
+        with ThreadPoolExecutor(max_workers=9) as pool:
+            # Top 5 Global High-Signal Investment Research & Thesis Communities
             f_sa = pool.submit(
                 _fetch_google_news_rss,
                 f"{en_term} site:seekingalpha.com {window_tag}",
@@ -499,59 +656,117 @@ def get_symbol_forum(
                 12,
                 safe_days,
             )
-            f_xq = pool.submit(
+            f_rd = pool.submit(
                 _fetch_google_news_rss,
-                f"{zh_term} site:xueqiu.com {window_tag}",
-                "雪球",
-                "zh-CN",
-                "CN",
-                "CN:zh-Hans",
-                12,
-                safe_days,
-            )
-            f_ft = pool.submit(
-                _fetch_google_news_rss,
-                f"{zh_term} (site:news.futunn.com OR site:futunn.com/post OR site:futunn.com/community) {window_tag}",
-                "富途牛牛",
-                "zh-CN",
-                "CN",
-                "CN:zh-Hans",
-                12,
-                safe_days,
-            )
-            f_tg = pool.submit(
-                _fetch_google_news_rss,
-                f"{zh_term} site:laohu8.com {window_tag}",
-                "老虎社区",
-                "zh-CN",
-                "CN",
-                "CN:zh-Hans",
-                12,
-                safe_days,
-            )
-            f_x = pool.submit(
-                _fetch_google_news_rss,
-                f"{en_term} (site:x.com OR site:twitter.com) {window_tag}",
-                "X (Twitter)",
+                f"{en_term} (site:reddit.com/r/ValueInvesting OR site:reddit.com/r/SecurityAnalysis OR site:reddit.com/r/stocks OR site:reddit.com/r/investing) {window_tag}",
+                "Reddit 投研",
                 "en-US",
                 "US",
                 "US:en",
                 12,
                 safe_days,
             )
-            buckets = [f_sa.result(), f_xq.result(), f_ft.result(), f_tg.result(), f_x.result()]
+            f_inv = pool.submit(
+                _fetch_google_news_rss,
+                f"{en_term} site:investing.com/analysis {window_tag}",
+                "Investing.com",
+                "en-US",
+                "US",
+                "US:en",
+                10,
+                safe_days,
+            )
+            f_fool = pool.submit(
+                _fetch_google_news_rss,
+                f"{en_term} site:fool.com {window_tag}",
+                "Motley Fool",
+                "en-US",
+                "US",
+                "US:en",
+                10,
+                safe_days,
+            )
+            f_sub = pool.submit(
+                _fetch_google_news_rss,
+                f"{en_finance_term} site:substack.com {window_tag}",
+                "Substack 专栏",
+                "en-US",
+                "US",
+                "US:en",
+                10,
+                safe_days,
+            )
+            # Chinese & Social Communities (strictly filtered for substantive opinions)
+            f_xq = pool.submit(
+                _fetch_google_news_rss,
+                f"{zh_thesis_term} site:xueqiu.com {window_tag}",
+                "雪球",
+                "zh-CN",
+                "CN",
+                "CN:zh-Hans",
+                10,
+                safe_days,
+            )
+            f_ft = pool.submit(
+                _fetch_google_news_rss,
+                f"{zh_thesis_term} (site:news.futunn.com OR site:futunn.com/post OR site:futunn.com/community) {window_tag}",
+                "富途牛牛",
+                "zh-CN",
+                "CN",
+                "CN:zh-Hans",
+                10,
+                safe_days,
+            )
+            f_tg = pool.submit(
+                _fetch_google_news_rss,
+                f"{zh_thesis_term} site:laohu8.com {window_tag}",
+                "老虎社区",
+                "zh-CN",
+                "CN",
+                "CN:zh-Hans",
+                10,
+                safe_days,
+            )
+            f_x = pool.submit(
+                _fetch_google_news_rss,
+                f"{en_finance_term} (site:x.com OR site:twitter.com) {window_tag}",
+                "X (Twitter)",
+                "en-US",
+                "US",
+                "US:en",
+                10,
+                safe_days,
+            )
+            buckets = [
+                f_sa.result(),
+                f_rd.result(),
+                f_inv.result(),
+                f_fool.result(),
+                f_sub.result(),
+                f_ft.result(),
+                f_xq.result(),
+                f_tg.result(),
+                f_x.result(),
+            ]
 
-    # Filter each bucket strictly for relevance BEFORE interleaving
-    filtered_buckets = [
-        [
-            it
-            for it in b
-            if _is_relevant_to_symbol(it["title"], it.get("summary", ""), sym, en_names, zh_names)
-        ]
-        for b in buckets
-    ]
+    # Filter each bucket strictly for BOTH symbol relevance AND substantive content/opinion quality
+    filtered_buckets: list[list[dict]] = []
+    for b in buckets:
+        kept: list[dict] = []
+        for it in b:
+            if not _is_relevant_to_symbol(it["title"], it.get("summary", ""), sym, en_names, zh_names):
+                continue
+            if not _is_substantive_forum_post(it["title"], it.get("summary", ""), it.get("platform", ""), sym):
+                continue
+            enriched = {**it, "quality_score": _score_forum_post_quality(it)}
+            kept.append(enriched)
+        if sort == "hot":
+            kept.sort(key=lambda x: x.get("quality_score", 0.0), reverse=True)
+        else:
+            kept.sort(key=lambda x: x.get("published_ts", 0.0), reverse=True)
+        filtered_buckets.append(kept)
 
-    # Interleave platforms so hot/new results represent all 5 communities evenly
+    # Interleave platforms so hot/new results represent quality communities evenly
     raw_items: list[dict] = []
     max_len = max((len(b) for b in filtered_buckets), default=0)
     for i in range(max_len):
@@ -569,6 +784,11 @@ def get_symbol_forum(
 
     if sort == "new":
         deduped.sort(key=lambda x: x.get("published_ts", 0.0), reverse=True)
+    else:
+        # For 'hot', keep high-signal quality items at the top while preserving multi-platform diversity
+        top_diverse = deduped[:9]
+        rest_sorted = sorted(deduped[9:], key=lambda x: x.get("quality_score", 0.0), reverse=True)
+        deduped = sorted(top_diverse, key=lambda x: x.get("quality_score", 0.0), reverse=True) + rest_sorted
 
     if not deduped:
         deduped = [

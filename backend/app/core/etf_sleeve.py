@@ -2,12 +2,18 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime, timezone
-from typing import Literal
+from pathlib import Path
+from typing import TYPE_CHECKING, Literal
 
 import pandas as pd
 
 from app.schemas.models import PortfolioAllocationConfig
 from app.storage.database import StorageDB
+
+if TYPE_CHECKING:
+    from app.core.alpaca_broker import TradingBroker
+
+DEFAULT_JOURNAL_PATH = Path(__file__).resolve().parents[2] / "data" / "etf_trade_journal.md"
 
 DEFENSIVE_ETFS: dict[str, str] = {
     "TLT": "iShares 20+ Year Treasury Bond ETF (20年期美债)",
@@ -510,6 +516,73 @@ class EtfSleeveManager:
         self.db.save_kv(self.PLAN_KV_KEY, plan)
         return plan
 
+    def reset_ledger_to_cash(
+        self,
+        alloc_cfg: PortfolioAllocationConfig,
+        reason: str = "重置本地 ETF 账本以对齐 Alpaca 模拟盘",
+    ) -> dict:
+        """Reset local ETF sleeve positions to empty and cash to etf_sleeve_capital_usd."""
+        reset_rec = {
+            "id": f"rst-{uuid.uuid4().hex[:8]}",
+            "symbol": "CASH",
+            "bucket": "cash",
+            "side": "reset",
+            "qty": 1,
+            "price": round(alloc_cfg.etf_sleeve_capital_usd, 2),
+            "amount_usd": round(alloc_cfg.etf_sleeve_capital_usd, 2),
+            "regime": alloc_cfg.active_regime,
+            "broker": "local_paper",
+            "reason": reason,
+            "note": reason,
+            "source": "reset",
+            "source_label": "账本重置",
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        }
+        state = {
+            "capital_base": alloc_cfg.etf_sleeve_capital_usd,
+            "cash": alloc_cfg.etf_sleeve_capital_usd,
+            "positions": {},
+            "orders": [reset_rec],
+        }
+        self.db.save_kv(self.KV_KEY, state)
+
+        plan = self.load_plan()
+        for t in plan.get("pyramid", {}).get("tiers", []):
+            t["executed"] = False
+        if "dca" in plan:
+            plan["dca"]["last_dca_month"] = ""
+        self.save_plan(plan)
+        return state
+
+    def _append_trade_journal(self, order_rec: dict, journal_path: Path | None = None) -> None:
+        """Append a permanent human-readable Markdown audit entry for each ETF execution."""
+        target = journal_path or (self.db.db_path.parent / "etf_trade_journal.md")
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if not target.exists():
+                target.write_text("# 美股 ETF 双温度计实盘/模拟盘交易日志\n\n", encoding="utf-8")
+            side_zh = "买入" if order_rec.get("side") == "buy" else ("卖出" if order_rec.get("side") == "sell" else str(order_rec.get("side")))
+            bucket_zh = "防守债/金" if order_rec.get("bucket") == "defensive" else "宽基权益"
+            mt = order_rec.get("market_temp_snapshot") or {}
+            mt_line = (
+                f"趋势情绪 {mt.get('us_market_temp')}°C / ERP {mt.get('erp_temp')}°C (ERP {mt.get('erp_pct')}%, 10Y {mt.get('tnx_val')}%) · {mt.get('status_label')}"
+                if mt
+                else "未采集温度快照"
+            )
+            entry = (
+                f"### {order_rec.get('created_at', '')[:19].replace('T', ' ')} UTC | "
+                f"{side_zh} {order_rec.get('symbol')} ({bucket_zh})\n"
+                f"- **数量与金额**：{order_rec.get('qty')} 股 @ ${order_rec.get('price')} = **${order_rec.get('amount_usd', 0):,.2f}**\n"
+                f"- **策略与周期**：{order_rec.get('strategy_mode', '-')} · 周期 `{order_rec.get('regime', '-')}` · 来源 `{order_rec.get('source_label', '-')}`\n"
+                f"- **券商回执**：`{order_rec.get('broker', 'local_paper')}` · Order ID `{order_rec.get('broker_order_id') or '-'}` · 状态 `{order_rec.get('broker_status') or '-'}`\n"
+                f"- **双温度计快照**：{mt_line}\n"
+                f"- **买入/卖出理由**：{order_rec.get('reason') or '-'}\n\n"
+            )
+            with target.open("a", encoding="utf-8") as fh:
+                fh.write(entry)
+        except Exception:
+            pass
+
     def deposit_cash(self, amount_usd: float, alloc_cfg: PortfolioAllocationConfig, note: str = "月度定投现金流注入") -> dict:
         if amount_usd <= 0:
             raise EtfSleeveError("注入金额必须大于 0")
@@ -886,6 +959,11 @@ class EtfSleeveManager:
         alloc_cfg: PortfolioAllocationConfig,
         bucket_override: Literal["defensive", "equity_broad"] | None = None,
         market_temperature: dict | None = None,
+        broker: "TradingBroker | None" = None,
+        sync_to_alpaca: bool = True,
+        reason: str = "",
+        source: str = "manual",
+        source_label: str = "手动下单",
     ) -> dict:
         sym = symbol.strip().upper()
         if price <= 0:
@@ -980,6 +1058,45 @@ class EtfSleeveManager:
             else:
                 positions[sym] = {**prev, "qty": rem, "current_price": round(price, 2)}
 
+        broker_res = {
+            "broker": "local_paper",
+            "broker_order_id": None,
+            "status": "filled_paper",
+        }
+        if broker is not None and broker.use_alpaca and sync_to_alpaca:
+            from app.core.alpaca_broker import BrokerError
+
+            try:
+                broker_res = broker.submit_etf_order(
+                    sym,
+                    side,
+                    calc_qty,
+                    reason=f"ETF 双温度计 ({mode_label})",
+                )
+            except BrokerError as exc:
+                raise EtfSleeveError(str(exc)) from exc
+
+        mt_snap: dict | None = None
+        if market_temperature:
+            mt_snap = {
+                "us_market_temp": market_temperature.get("us_market_temp"),
+                "erp_temp": market_temperature.get("erp_temp"),
+                "erp_pct": market_temperature.get("erp_pct"),
+                "tnx_val": market_temperature.get("tnx_val"),
+                "status_label": market_temperature.get("status_label"),
+            }
+
+        final_reason = (reason or "").strip()
+        if not final_reason:
+            action_zh = "买入" if side == "buy" else "卖出"
+            bucket_zh = "防守债/金" if bucket == "defensive" else "宽基权益"
+            final_reason = f"{action_zh} {sym}（{mode_label} · {bucket_zh}）"
+            if mt_snap:
+                final_reason += (
+                    f"；当时趋势情绪 {mt_snap['us_market_temp']}°C / "
+                    f"ERP {mt_snap['erp_temp']}°C（{mt_snap['status_label']}）"
+                )
+
         order_rec = {
             "id": f"etf-{uuid.uuid4().hex[:8]}",
             "symbol": sym,
@@ -989,6 +1106,14 @@ class EtfSleeveManager:
             "price": round(price, 2),
             "amount_usd": order_val,
             "regime": alloc_cfg.active_regime,
+            "strategy_mode": strategy_mode,
+            "source": source,
+            "source_label": source_label,
+            "reason": final_reason,
+            "market_temp_snapshot": mt_snap,
+            "broker": broker_res["broker"],
+            "broker_order_id": broker_res.get("broker_order_id"),
+            "broker_status": broker_res.get("status"),
             "created_at": datetime.now(timezone.utc).isoformat(),
         }
         orders = state.get("orders", [])
@@ -998,4 +1123,5 @@ class EtfSleeveManager:
         state["positions"] = positions
         state["orders"] = orders[-100:]
         self.db.save_kv(self.KV_KEY, state)
+        self._append_trade_journal(order_rec)
         return order_rec

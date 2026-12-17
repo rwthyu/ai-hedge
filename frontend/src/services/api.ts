@@ -184,6 +184,8 @@ export const api = {
   evaluatePullback: (symbol: string) =>
     req<any>(`/api/rules/evaluate-pullback/${symbol}`, { method: 'POST' }),
   getWatchlist: () => req<any>('/api/execution/watchlist'),
+  syncAlpaca: () => req<any>('/api/execution/sync-alpaca', { method: 'POST' }),
+  runLifecycleCheck: () => req<any>('/api/execution/run-lifecycle', { method: 'POST' }),
   approveSignal: (id: string) => req<any>(`/api/execution/approve/${id}`, { method: 'POST' }),
   rejectSignal: (id: string) => req<any>(`/api/execution/reject/${id}`, { method: 'POST' }),
   closePosition: (symbol: string, qty?: number) =>
@@ -242,6 +244,7 @@ export const api = {
     amount_usd?: number;
     qty?: number;
     bucket_override?: 'defensive' | 'equity_broad';
+    reason?: string;
   }) => req<any>('/api/etf-sleeve/order', { method: 'POST', body: JSON.stringify(payload) }),
   updateEtfSleevePlan: (payload: {
     strategy_mode?: 'strategy_a' | 'strategy_b' | 'strategy_c';
@@ -257,7 +260,15 @@ export const api = {
     source: 'pyramid' | 'dca' | 'rebalance';
     tier?: number;
     inject_cashflow?: boolean;
+    reason?: string;
+    source_label?: string;
   }) => req<any>('/api/etf-sleeve/execute-suggestion', { method: 'POST', body: JSON.stringify(payload) }),
+  autoExecuteEtf: (payload?: {
+    sync_to_alpaca?: boolean;
+    sides?: ('buy' | 'sell')[];
+    reset_ledger_first?: boolean;
+  }) => req<any>('/api/etf-sleeve/auto-execute', { method: 'POST', body: JSON.stringify(payload || {}) }),
+  resetEtfLedger: () => req<any>('/api/etf-sleeve/reset-ledger', { method: 'POST' }),
   listCustomIndicators: () =>
     req<{ indicators: { id: string; name: string; description: string; code: string; enabled: boolean }[] }>(
       '/api/indicators/custom',
@@ -271,4 +282,16 @@ export const api = {
   screenCandidates: (payload: any) =>
     req<any>('/api/candidates/screen', { method: 'POST', body: JSON.stringify(payload) }),
   getLatestCandidates: () => req<{ result: any }>('/api/candidates/latest'),
+  getLatestMonthlyTrend: () => req<{ scan: any; universe_sync: any }>('/api/monthly-trend/latest'),
+  runMonthlyTrendScan: (payload?: {
+    lookback_days?: number;
+    allow_m4?: boolean;
+    min_market_cap_b?: number;
+    min_adv_m?: number;
+    min_composite_score?: number;
+    auto_sync_pool?: boolean;
+  }) => req<any>('/api/monthly-trend/scan', { method: 'POST', body: JSON.stringify(payload || {}) }),
+  syncMonthlyTrendUniverse: () => req<any>('/api/monthly-trend/sync-universe', { method: 'POST' }),
+  enqueueMonthlyTrendSignal: (symbol: string) =>
+    req<any>(`/api/monthly-trend/enqueue-signal/${encodeURIComponent(symbol)}`, { method: 'POST' }),
 };

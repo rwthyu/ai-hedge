@@ -192,9 +192,48 @@ export const App: React.FC = () => {
     }
   };
 
+  const handleSyncAlpaca = async () => {
+    setLoading(true);
+    try {
+      const res = await api.syncAlpaca();
+      if (res?.watchlist) setWatchlist(res.watchlist);
+      const s = res?.sync || {};
+      if (!s.synced) {
+        showToast(s.reason || '当前未连接 Alpaca');
+      } else {
+        showToast(
+          `Alpaca 对账完成：持仓 ${s.alpaca_positions_count ?? 0} 个（新增 ${s.added?.length ?? 0} / 更新 ${s.updated?.length ?? 0} / 平仓 ${s.closed?.length ?? 0}）`,
+        );
+      }
+    } catch (e: any) {
+      showToast(`Alpaca 对账失败：${e.message}`);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleRunLifecycle = async () => {
+    setLoading(true);
+    try {
+      const res = await api.runLifecycleCheck();
+      if (res?.watchlist) setWatchlist(res.watchlist);
+      const lc = res?.lifecycle || {};
+      showToast(
+        `3 阶段止盈止损巡检完成：检查 ${lc.positions_checked ?? 0} 个持仓，执行 ${lc.executed_actions?.length ?? 0} 笔风控动作`,
+      );
+    } catch (e: any) {
+      showToast(`生命周期巡检失败：${e.message}`);
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const handleNavigate = (nextTab: Tab, symbol?: string) => {
     if (symbol) setFocusedSymbol(symbol.toUpperCase());
     setTab(nextTab);
+    if (nextTab === 'execution') {
+      api.getWatchlist().then(setWatchlist).catch(() => {});
+    }
   };
 
   const handleOpenChart = (symbol: string) => {
@@ -205,6 +244,9 @@ export const App: React.FC = () => {
   const handleSelectTab = (next: Tab) => {
     setTab(next);
     if (!sidebarPinned) setSidebarOpen(false);
+    if (next === 'execution') {
+      api.getWatchlist().then(setWatchlist).catch(() => {});
+    }
   };
 
   const sidebarClass = sidebarPinned
@@ -310,6 +352,8 @@ export const App: React.FC = () => {
             config={config}
             onSaveConfig={handleSaveConfig}
             onOpenChart={handleOpenChart}
+            onSignalEnqueued={refreshAll}
+            onOpenExecution={(sym) => handleNavigate('execution', sym)}
           />
         )}
         {tab === 'config' && (
@@ -348,6 +392,8 @@ export const App: React.FC = () => {
             onReject={handleReject}
             onClosePos={handleClosePos}
             onPyramidAdd={handlePyramidAdd}
+            onSyncAlpaca={handleSyncAlpaca}
+            onRunLifecycle={handleRunLifecycle}
           />
         )}
       </main>

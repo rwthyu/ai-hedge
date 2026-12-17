@@ -197,11 +197,54 @@ export const EtfPortfolioPage: React.FC<Props> = ({ onOpenChart }) => {
         source: sug.source,
         tier: sug.tier,
         inject_cashflow: Boolean(sug.inject_cashflow),
+        reason: sug.reason,
+        source_label: sug.source_label,
       });
       syncFromStatus(res.status);
       setMsg(
         `已执行「${sug.source_label}」：${sug.side === 'buy' ? '买入' : '卖出'} ${res.order.symbol} ${res.order.qty} 股 @ $${res.order.price}（$${res.order.amount_usd.toLocaleString()}）`,
       );
+    } catch (e: any) {
+      setErr(e.message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleAutoExecute = async (resetFirst = false) => {
+    setLoading(true);
+    setErr(null);
+    setMsg(null);
+    try {
+      const res = await etfApi.autoExecuteEtf({
+        sync_to_alpaca: true,
+        sides: ['buy', 'sell'],
+        reset_ledger_first: resetFirst,
+      });
+      syncFromStatus(res.status);
+      const count = (res.executed || []).length;
+      const skipCount = (res.skipped || []).length;
+      setMsg(
+        `策略自动执行完成：成功执行 ${count} 笔并同步至 ${status.broker_connected ? 'Alpaca Paper' : '本地账本'}` +
+          (skipCount > 0 ? `（跳过 ${skipCount} 笔）` : '') +
+          '，已写入买入理由与交易日志。',
+      );
+    } catch (e: any) {
+      setErr(e.message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleResetLedger = async () => {
+    if (!window.confirm('确认重置本地 ETF 账本为空仓现金状态（以对齐 Alpaca 模拟盘）？')) return;
+    setLoading(true);
+    setErr(null);
+    setMsg(null);
+    try {
+      const res = await etfApi.resetEtfLedger();
+      syncFromStatus(res.status);
+      setMsg('已重置本地 ETF 账本为空仓现金状态。');
     } catch (e: any) {
       setErr(e.message);
     } finally {
@@ -809,13 +852,35 @@ export const EtfPortfolioPage: React.FC<Props> = ({ onOpenChart }) => {
       <div className="card" style={{ borderColor: 'rgba(59,130,246,0.55)' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10, flexWrap: 'wrap', gap: 8 }}>
           <div>
-            <h2 style={{ margin: '0 0 4px' }}>
-              每日 ETF 审核建议中心 ({(status.daily_review || []).length} 条可执行建议)
+            <h2 style={{ margin: '0 0 4px', display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <span>每日 ETF 审核建议中心 ({(status.daily_review || []).length} 条可执行建议)</span>
+              <span className={`badge ${status.broker_connected ? 'badge-green' : 'badge-blue'}`}>
+                {status.broker_connected ? 'Alpaca Paper 已连通' : '本地模拟盘'}
+              </span>
             </h2>
             <div className="metric-label">
-              自动汇总：倒金字塔触发档位 + ±5% 偏离硬再平衡 + 本月定投免税补短板（点击按钮即按当前风控规则执行）
+              自动汇总：倒金字塔触发档位 + ±5% 偏离硬再平衡 + 本月定投免税补短板（点击按钮即按当前风控规则执行并记录买入理由）
             </div>
           </div>
+          {import.meta.env.VITE_STANDALONE_ETF !== 'true' && (
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <button
+                className="btn btn-primary"
+                disabled={loading || (status.daily_review || []).length === 0}
+                onClick={() => handleAutoExecute(false)}
+              >
+                <ArrowUpRight size={13} /> 一键按策略自动执行并同步 Alpaca
+              </button>
+              <button
+                className="btn"
+                disabled={loading}
+                onClick={handleResetLedger}
+                title="清空本地 ETF 离线账本，重新以当前 ETF 资金基数对齐 Alpaca 模拟盘"
+              >
+                重置本地账本对齐 Alpaca
+              </button>
+            </div>
+          )}
         </div>
         {(status.daily_review || []).length === 0 ? (
           <div className="metric-label">当前配比均衡且暂无新触发档位，继续持有观察即可。</div>
@@ -1364,38 +1429,70 @@ export const EtfPortfolioPage: React.FC<Props> = ({ onOpenChart }) => {
         </div>
 
         <div className="card">
-          <h2>5. ETF 仓调仓记录</h2>
+          <h2>5. ETF 仓调仓记录（含买入理由与双温度计快照）</h2>
           <div className="table-wrap">
             <table>
               <thead>
                 <tr>
                   <th>时间</th>
                   <th>标的 / 方向</th>
-                  <th>股数 @ 价格</th>
-                  <th>金额 / 周期</th>
+                  <th>股数 @ 价格 / 金额</th>
+                  <th>券商 / 状态</th>
+                  <th>买入 / 卖出理由与温度快照</th>
                 </tr>
               </thead>
               <tbody>
                 {status.orders.length === 0 ? (
                   <tr>
-                    <td colSpan={4} className="metric-label">暂无调仓记录</td>
+                    <td colSpan={5} className="metric-label">暂无调仓记录</td>
                   </tr>
                 ) : (
-                  status.orders.slice(0, 10).map((o: any) => (
+                  status.orders.slice(0, 20).map((o: any) => (
                     <tr key={o.id}>
                       <td style={{ fontSize: 11 }}>{o.created_at?.slice(5, 19).replace('T', ' ')}</td>
                       <td>
                         <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
                           {renderEtfTitle(o.symbol, o.bucket)}
                           <div>
-                            <span className={`badge ${o.side === 'buy' ? 'badge-green' : o.side === 'deposit' ? 'badge-blue' : 'badge-red'}`}>
-                              {o.side === 'buy' ? '买入' : o.side === 'deposit' ? '现金流注入' : '卖出'}
+                            <span
+                              className={`badge ${
+                                o.side === 'buy'
+                                  ? 'badge-green'
+                                  : o.side === 'deposit' || o.side === 'reset'
+                                    ? 'badge-blue'
+                                    : 'badge-red'
+                              }`}
+                            >
+                              {o.side === 'buy' ? '买入' : o.side === 'deposit' ? '现金流注入' : o.side === 'reset' ? '账本重置' : '卖出'}
                             </span>
                           </div>
                         </div>
                       </td>
-                      <td>{o.qty} @ ${o.price}</td>
-                      <td>${o.amount_usd.toLocaleString()} ({o.regime})</td>
+                      <td>
+                        <div>{o.qty} @ ${o.price}</div>
+                        <div className="metric-label" style={{ fontSize: 11 }}>
+                          ${o.amount_usd.toLocaleString()} ({o.regime})
+                        </div>
+                      </td>
+                      <td>
+                        <span className={`badge ${o.broker === 'alpaca' ? 'badge-green' : 'badge-blue'}`}>
+                          {o.broker === 'alpaca' ? 'Alpaca' : '本地账本'}
+                        </span>
+                        {o.broker_order_id && (
+                          <div className="metric-label" style={{ fontSize: 10, marginTop: 3 }}>
+                            {String(o.broker_order_id).slice(0, 10)}…
+                          </div>
+                        )}
+                      </td>
+                      <td style={{ fontSize: 12, color: '#cbd5e1', maxWidth: 360 }}>
+                        <div>{o.reason || o.note || '-'}</div>
+                        {o.market_temp_snapshot && (
+                          <div className="metric-label" style={{ fontSize: 10.5, marginTop: 3 }}>
+                            趋势情绪 {o.market_temp_snapshot.us_market_temp}°C / ERP {o.market_temp_snapshot.erp_temp}°C
+                            {o.source_label ? ` · ${o.source_label}` : ''}
+                          </div>
+                        )}
+                      </td>
                     </tr>
                   ))
                 )}

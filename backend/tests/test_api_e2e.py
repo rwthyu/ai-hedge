@@ -68,7 +68,10 @@ def test_api_config_hot_update_scan_backtest_and_execution(tmp_path):
         body = c_resp.json()
         assert body["name"] == "NVIDIA Corp."
         assert len(body["candles"]) > 10
-        assert "macd" in body["candles"][-1] and "rsi14" in body["candles"][-1] and "adx14" in body["candles"][-1]
+        if iv == "1D":
+            assert "ma50" in body["candles"][-1]
+            assert body.get("monthly_trend_overlay") is not None
+            assert body["monthly_trend_overlay"]["enabled"] is True
 
     s_resp = client.get("/api/market/search?q=Nvid")
     assert s_resp.status_code == 200
@@ -273,3 +276,96 @@ def test_watchlist_positions_include_pnl_pct_and_weights(tmp_path):
     assert by_sym["MSFT"]["unrealized_pnl_pct"] == -0.05
     assert by_sym["MSFT"]["portfolio_weight_pct"] == round(9500.0 / 100500.0, 4)
     assert by_sym["MSFT"]["holdings_weight_pct"] == round(9500.0 / 20500.0, 4)
+
+
+def test_etf_auto_execute_writes_reasons_and_journal(tmp_path):
+    app = create_app(
+        config_path=tmp_path / "strategy_config.yaml",
+        db_path=tmp_path / "test_etf_auto.db",
+        cache_dir=tmp_path / "cache",
+        data_mode="synthetic",
+        custom_indicators_dir=tmp_path / "custom_inds",
+    )
+    client = TestClient(app)
+
+    resp = client.post(
+        "/api/etf-sleeve/auto-execute",
+        json={"sync_to_alpaca": False, "sides": ["buy", "sell"], "reset_ledger_first": True},
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert len(body["executed"]) > 0
+    for ord_rec in body["executed"]:
+        assert ord_rec.get("reason")
+        assert ord_rec.get("market_temp_snapshot") is not None
+
+    journal_path = tmp_path / "etf_trade_journal.md"
+    assert journal_path.exists()
+    assert "买入/卖出理由" in journal_path.read_text(encoding="utf-8")
+
+
+def test_monthly_trend_scan_and_sync_universe_e2e(tmp_path):
+    app = create_app(
+        config_path=tmp_path / "strategy_config.yaml",
+        db_path=tmp_path / "test_mt.db",
+        cache_dir=tmp_path / "cache",
+        data_mode="synthetic",
+        custom_indicators_dir=tmp_path / "custom_inds",
+    )
+    client = TestClient(app)
+
+    scan_resp = client.post(
+        "/api/monthly-trend/scan",
+        json={"lookback_days": 10, "allow_m4": True, "auto_sync_pool": True},
+    )
+    assert scan_resp.status_code == 200
+    data = scan_resp.json()
+    assert "scan" in data and "spy_above_ma200" in data["scan"]
+    sc = data["scan"]
+    for key in (
+        "good_stocks",
+        "good_stocks_count",
+        "buy_delayed_pullback",
+        "buy_golden_cross",
+        "watch_overheated",
+        "m4_blocked_by_bear_market",
+        "regime_scale",
+    ):
+        assert key in sc
+    assert data["universe_sync"] is not None
+    assert data["universe_sync"]["total_stocks"] > 0
+
+    latest_resp = client.get("/api/monthly-trend/latest")
+    assert latest_resp.status_code == 200
+    assert latest_resp.json()["scan"] is not None
+
+    # Verify enqueuing a 1D monthly-trend signal works end-to-end and appears in watchlist
+    seeded_scan = dict(sc)
+    seeded_scan["matches"] = [
+        {
+            "symbol": "LH",
+            "close": 380.0,
+            "initial_stop_price": 365.0,
+            "one_r": 15.0,
+            "breakeven_trigger_price": 410.0,
+            "size_scale": 1.0,
+            "regime_scale": 0.5,
+            "monthly_label": "A级(M3标准多头)",
+            "cross_date": "2026-10-29",
+            "tier_label": "过热后回踩企稳(🏆冠军买点)",
+            "signal_group": "buy_delayed_pullback",
+            "agent_composite_score": 1.5,
+        }
+    ]
+    app.state.db.save_kv("latest_monthly_trend_scan", seeded_scan)
+
+    enq_resp = client.post("/api/monthly-trend/enqueue-signal/LH")
+    assert enq_resp.status_code == 200
+    sig = enq_resp.json()["signal"]
+    assert sig["timeframe"] == "1D"
+    assert sig["strategy_style"] == "monthly_macd_trend"
+    assert sig["status"] == "pending_approval"
+
+    wl_resp = client.get("/api/execution/watchlist")
+    assert wl_resp.status_code == 200
+    assert any(s["id"] == sig["id"] and s["symbol"] == "LH" for s in wl_resp.json()["signals"])

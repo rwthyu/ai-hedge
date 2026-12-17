@@ -23,6 +23,7 @@ def compute_indicators_df(
     out["ma5"] = close.rolling(5, min_periods=1).mean()
     out["ma10"] = close.rolling(10, min_periods=1).mean()
     out["ma20"] = close.rolling(20, min_periods=1).mean()
+    out["ma50"] = close.rolling(50, min_periods=1).mean()
     out["ma60"] = close.rolling(60, min_periods=1).mean()
     out["ma120"] = close.rolling(120, min_periods=1).mean()
     out["ema20"] = close.ewm(span=ema_fast, adjust=False).mean()

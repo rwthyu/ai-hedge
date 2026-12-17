@@ -1,11 +1,26 @@
 import React, { useEffect, useState } from 'react';
-import { Filter, Plus, Code2, Upload, Play, Trash2, CheckCircle2, CandlestickChart } from 'lucide-react';
+import {
+  Filter,
+  Plus,
+  Code2,
+  Upload,
+  Play,
+  Trash2,
+  CheckCircle2,
+  CandlestickChart,
+  RefreshCw,
+  Send,
+  Trophy,
+  FlaskConical,
+} from 'lucide-react';
 import { api, StrategyConfig } from '../services/api';
 
 interface Props {
   config: StrategyConfig | null;
   onSaveConfig: (cfg: StrategyConfig) => Promise<void>;
   onOpenChart: (symbol: string) => void;
+  onSignalEnqueued?: () => Promise<void> | void;
+  onOpenExecution?: (symbol: string) => void;
 }
 
 const SAMPLE_TEMPLATE = `# 支持富途/TradingView风格快捷函数：
@@ -37,10 +52,27 @@ def compute(df):
     }
 `;
 
-export const CandidatePoolPage: React.FC<Props> = ({ config, onSaveConfig, onOpenChart }) => {
-  // Combinatorial Screener Criteria (Daily Recommended Swing Defaults)
+export const CandidatePoolPage: React.FC<Props> = ({
+  config,
+  onSaveConfig,
+  onOpenChart,
+  onSignalEnqueued,
+  onOpenExecution,
+}) => {
+  const [activeTab, setActiveTab] = useState<'champion_pipeline' | 'custom_lab'>('champion_pipeline');
+
+  // Champion Plan A: Two-Stage Monthly MACD + 4-School + Golden Cross & Delayed Pullback
+  const [mtScan, setMtScan] = useState<any>(null);
+  const [mtSync, setMtSync] = useState<any>(null);
+  const [mtLoading, setMtLoading] = useState<boolean>(false);
+  const [mtLookback, setMtLookback] = useState<number>(5);
+  const [mtMinComposite, setMtMinComposite] = useState<number>(1.0);
+  const [mtAllowM4, setMtAllowM4] = useState<boolean>(true);
+  const [enqueuedSyms, setEnqueuedSyms] = useState<Record<string, boolean>>({});
+
+  // Tab 2: Combinatorial Screener Criteria & Custom Indicators
   const [scope, setScope] = useState<'nasdaq100_sp500_core' | 'broad_market' | 'current_universe'>('nasdaq100_sp500_core');
-  const [minCapYi, setMinCapYi] = useState<number>(50); // 单位：亿美元 (50 亿美元 = $5B)
+  const [minCapYi, setMinCapYi] = useState<number>(50);
   const [minDollarVolM, setMinDollarVolM] = useState<number>(50);
   const [includeEtfs, setIncludeEtfs] = useState<boolean>(true);
   const [requireAboveEma50, setRequireAboveEma50] = useState<boolean>(true);
@@ -48,13 +80,25 @@ export const CandidatePoolPage: React.FC<Props> = ({ config, onSaveConfig, onOpe
   const [selectedRuleIds, setSelectedRuleIds] = useState<string[]>(['ma20_ma60_bullish_hold']);
   const [selectedCustomIds, setSelectedCustomIds] = useState<string[]>([]);
 
-  // 4-School Agent Independent Thresholds
   const [minTrend, setMinTrend] = useState<number>(0.5);
   const [minValue, setMinValue] = useState<number>(0.0);
   const [minEvent, setMinEvent] = useState<number>(-0.5);
   const [minRisk, setMinRisk] = useState<number>(0.0);
   const [minComposite, setMinComposite] = useState<number>(1.5);
   const [excludeVetoed, setExcludeVetoed] = useState<boolean>(true);
+
+  const [screening, setScreening] = useState<boolean>(false);
+  const [screenResult, setScreenResult] = useState<any>(null);
+  const [msg, setMsg] = useState<string | null>(null);
+
+  const [customIndicators, setCustomIndicators] = useState<any[]>([]);
+  const [showEditor, setShowEditor] = useState<boolean>(false);
+  const [indId, setIndId] = useState<string>('my_custom_bias');
+  const [indName, setIndName] = useState<string>('自定义乖离率与金叉');
+  const [indDesc, setIndDesc] = useState<string>('用于候选股筛选与 K 线副图绘图');
+  const [indCode, setIndCode] = useState<string>(SAMPLE_TEMPLATE);
+  const [previewRes, setPreviewRes] = useState<any>(null);
+  const [editorErr, setEditorErr] = useState<string | null>(null);
 
   const applyPreset = (preset: 'daily' | 'strict' | 'explore') => {
     if (preset === 'daily') {
@@ -107,28 +151,17 @@ export const CandidatePoolPage: React.FC<Props> = ({ config, onSaveConfig, onOpe
     }
   };
 
-  const [screening, setScreening] = useState<boolean>(false);
-  const [screenResult, setScreenResult] = useState<any>(null);
-  const [msg, setMsg] = useState<string | null>(null);
-
-  // Custom Indicator Manager
-  const [customIndicators, setCustomIndicators] = useState<any[]>([]);
-  const [showEditor, setShowEditor] = useState<boolean>(false);
-  const [indId, setIndId] = useState<string>('my_custom_bias');
-  const [indName, setIndName] = useState<string>('自定义乖离率与金叉');
-  const [indDesc, setIndDesc] = useState<string>('用于候选股筛选与 K 线副图绘图');
-  const [indCode, setIndCode] = useState<string>(SAMPLE_TEMPLATE);
-  const [previewRes, setPreviewRes] = useState<any>(null);
-  const [editorErr, setEditorErr] = useState<string | null>(null);
-
   const loadInitial = async () => {
     try {
-      const [latest, inds] = await Promise.all([
+      const [latest, inds, mtLatest] = await Promise.all([
         api.getLatestCandidates(),
         api.listCustomIndicators(),
+        api.getLatestMonthlyTrend().catch(() => ({ scan: null, universe_sync: null })),
       ]);
       if (latest.result) setScreenResult(latest.result);
       setCustomIndicators(inds.indicators || []);
+      if (mtLatest.scan) setMtScan(mtLatest.scan);
+      if (mtLatest.universe_sync) setMtSync(mtLatest.universe_sync);
     } catch {
       // ignore
     }
@@ -137,6 +170,67 @@ export const CandidatePoolPage: React.FC<Props> = ({ config, onSaveConfig, onOpe
   useEffect(() => {
     loadInitial();
   }, []);
+
+  const runMonthlyTrend = async (autoSync = false) => {
+    setMtLoading(true);
+    setMsg(null);
+    try {
+      const res = await api.runMonthlyTrendScan({
+        lookback_days: mtLookback,
+        allow_m4: mtAllowM4,
+        min_market_cap_b: 5.0,
+        min_adv_m: 50.0,
+        min_composite_score: mtMinComposite,
+        auto_sync_pool: autoSync,
+      });
+      if (res.scan) setMtScan(res.scan);
+      if (res.universe_sync) setMtSync(res.universe_sync);
+      const sc = res.scan;
+      const pbN = (sc?.buy_delayed_pullback || []).length;
+      const gcN = (sc?.buy_golden_cross || []).length;
+      const wN = (sc?.watch_overheated || []).length;
+      setMsg(
+        `已完成两级全扫（${sc?.universe_scanned ?? 0} 只成分股）：Step 1 优质好股 ${sc?.good_stocks_count ?? 0} 只 · Step 2 回踩买点 ${pbN} 只 / 首次金叉 ${gcN} 只 / 过热盯盘 ${wN} 只！`,
+      );
+    } catch (e: any) {
+      setMsg(`全扫失败：${e.message}`);
+    } finally {
+      setMtLoading(false);
+    }
+  };
+
+  const handleSyncAutoUniverse = async () => {
+    setMtLoading(true);
+    setMsg(null);
+    try {
+      const res = await api.syncMonthlyTrendUniverse();
+      if (res.sync) setMtSync(res.sync);
+      if (config && res.stocks) {
+        await onSaveConfig({ ...config, universe: { ...config.universe, stocks: res.stocks } });
+      }
+      setMsg(
+        `好股池同步完成：当前自选池 ${res.sync?.total_stocks ?? 0} 只（新增 ${res.sync?.added?.length ?? 0} 只，剔除杂项 ${res.sync?.removed?.length ?? 0} 只）。`,
+      );
+    } catch (e: any) {
+      setMsg(`同步好股池失败：${e.message}`);
+    } finally {
+      setMtLoading(false);
+    }
+  };
+
+  const handleEnqueueMt = async (sym: string) => {
+    setMtLoading(true);
+    try {
+      const res = await api.enqueueMonthlyTrendSignal(sym);
+      setEnqueuedSyms((prev) => ({ ...prev, [sym]: true }));
+      await onSignalEnqueued?.();
+      setMsg(`已将 ${sym}（${res.signal?.suggested_shares ?? 0} 股，2×ATR 止损 $${res.signal?.initial_stop_price}）送入「择时执行」审批队列！`);
+    } catch (e: any) {
+      setMsg(`送入审批失败：${e.message}`);
+    } finally {
+      setMtLoading(false);
+    }
+  };
 
   const runScreen = async () => {
     setScreening(true);
@@ -247,363 +341,749 @@ export const CandidatePoolPage: React.FC<Props> = ({ config, onSaveConfig, onOpe
     setCustomIndicators(inds.indicators || []);
   };
 
+  // Derive 3 Step-2 groups cleanly (with backward compatibility for older cached payloads)
+  const rawMatches: any[] = mtScan?.matches || [];
+  const delayedPullbacks: any[] =
+    mtScan?.buy_delayed_pullback ?? rawMatches.filter((m) => m.signal_group === 'buy_delayed_pullback');
+  const goldenCrosses: any[] =
+    mtScan?.buy_golden_cross ??
+    rawMatches.filter((m) => m.signal_group === 'buy_golden_cross' || (!m.signal_group && m.entry_tier !== 'overheated_wait'));
+  const overheatedWatch: any[] =
+    mtScan?.watch_overheated ??
+    rawMatches.filter((m) => m.signal_group === 'watch_overheated' || (!m.signal_group && m.entry_tier === 'overheated_wait'));
+  const goodStocks: any[] = mtScan?.good_stocks || [];
+
   const candidates = screenResult?.candidates || [];
+
+  const renderMatchTable = (rows: any[], emptyText: string, mode: 'buy' | 'watch') => (
+    <div className="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>标的 / 行业市值</th>
+            <th>月线 MACD / 金叉日</th>
+            <th>现价 / MA20 乖离分级</th>
+            <th>2×ATR 止损 / +2R 保本</th>
+            <th>4 流派 Agent 门禁</th>
+            <th>操作</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.length === 0 ? (
+            <tr>
+              <td colSpan={6} className="metric-label">
+                {emptyText}
+              </td>
+            </tr>
+          ) : (
+            rows.map((m: any) => (
+              <tr key={m.symbol}>
+                <td>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <b style={{ cursor: 'pointer', color: '#60a5fa' }} onClick={() => onOpenChart(m.symbol)}>
+                      {m.symbol}
+                    </b>
+                    <span className="metric-label" style={{ fontSize: 11 }}>
+                      {m.name}
+                    </span>
+                  </div>
+                  <div className="metric-label" style={{ fontSize: 11 }}>
+                    {m.sector || '-'} · ${m.market_cap_b}B · 日均${m.adv_usd_m}M
+                  </div>
+                </td>
+                <td>
+                  <span className={`badge ${m.monthly_grade === 'A_M3' ? 'badge-green' : 'badge-purple'}`}>
+                    {m.monthly_label}
+                  </span>
+                  <div className="metric-label" style={{ fontSize: 11, marginTop: 3 }}>
+                    金叉: {m.cross_date}
+                    {typeof m.days_since_cross === 'number' ? ` (第${m.days_since_cross}天)` : ''} · 6M相对SPY{' '}
+                    {(m.rs_6m_pct * 100).toFixed(1)}%
+                  </div>
+                </td>
+                <td>
+                  <div>
+                    <b>${m.close}</b> <span className="metric-label">(MA20 ${m.ma20})</span>
+                  </div>
+                  <span
+                    className={`badge ${
+                      m.entry_tier === 'comfort_full' || m.entry_tier === 'delayed_pullback_full'
+                        ? 'badge-green'
+                        : m.entry_tier === 'momentum_half'
+                          ? 'badge-amber'
+                          : 'badge-red'
+                    }`}
+                    style={{ marginTop: 3 }}
+                  >
+                    {m.tier_label} ({(m.dist_to_ma20_pct * 100).toFixed(1)}%)
+                  </span>
+                </td>
+                <td>
+                  <div className="neg">
+                    ${m.initial_stop_price} ({(m.stop_pct * 100).toFixed(1)}%)
+                  </div>
+                  <div className="metric-label" style={{ fontSize: 11 }}>
+                    +2R保本: ${m.breakeven_trigger_price}
+                    {m.high_volatility_warning && ' · ⚠️高波'}
+                    {m.regime_scale === 0.5 && ' · 熊市半仓'}
+                  </div>
+                </td>
+                <td>
+                  <span className={`badge ${m.agent_gate_passed ? 'badge-green' : 'badge-amber'}`}>
+                    {m.agent_gate_passed
+                      ? `通过 (${m.agent_composite_score ?? 0})`
+                      : m.agent_veto_reason
+                        ? '风控否决'
+                        : `观望 (${m.agent_composite_score ?? '-'})`}
+                  </span>
+                  {mode === 'watch' && (
+                    <div className="metric-label" style={{ fontSize: 11, marginTop: 3, color: '#fbbf24' }}>
+                      目标回踩区: {m.pullback_buy_zone}
+                    </div>
+                  )}
+                  {mode === 'buy' && m.suggested_shares > 0 && (
+                    <div className="metric-label" style={{ fontSize: 11, marginTop: 3 }}>
+                      建议: {m.suggested_shares} 股 (${m.suggested_position_usd?.toLocaleString()})
+                    </div>
+                  )}
+                </td>
+                <td>
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                    {mode === 'buy' ? (
+                      enqueuedSyms[m.symbol] ? (
+                        <button
+                          className="btn btn-success"
+                          style={{ padding: '4px 8px', fontSize: 11 }}
+                          onClick={() => onOpenExecution?.(m.symbol)}
+                        >
+                          已入队列 · 去审批 →
+                        </button>
+                      ) : (
+                        <button
+                          className="btn btn-primary"
+                          style={{ padding: '4px 8px', fontSize: 11 }}
+                          disabled={mtLoading}
+                          onClick={() => handleEnqueueMt(m.symbol)}
+                        >
+                          <Send size={12} /> 送入执行队列
+                        </button>
+                      )
+                    ) : (
+                      <span className="badge badge-amber" style={{ fontSize: 11 }}>
+                        勿追高·等回踩
+                      </span>
+                    )}
+                    <button
+                      className="btn"
+                      style={{ padding: '4px 8px', fontSize: 11 }}
+                      onClick={() => onOpenChart(m.symbol)}
+                    >
+                      <CandlestickChart size={12} /> K线
+                    </button>
+                  </div>
+                </td>
+              </tr>
+            ))
+          )}
+        </tbody>
+      </table>
+    </div>
+  );
 
   return (
     <div className="grid" style={{ gap: 18 }}>
       <div className="header-bar">
         <div>
-          <h1>候选股票池（市值 ≥ $50 亿 · 组合选股与自定义指标）</h1>
+          <h1>智能选股中心（两级漏斗流水线 · 市值 ≥ $50 亿）</h1>
           <div className="metric-label">
-            自由组合动态策略规则、4 流派独立 Agent 分数与您导入的自定义指标公式，筛出高流动性候选股并一键加入自选池
+            主视图统一采用实测冠军策略：Step 1 找月线好股进候选池 → Step 2 抓首次金叉与过热后回踩买点
           </div>
         </div>
-        <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-          <button className="btn" onClick={() => setShowEditor((v) => !v)}>
-            <Code2 size={14} /> {showEditor ? '收起自定义指标导入器' : '导入/编写自定义指标公式'}
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          <button
+            className={`btn ${activeTab === 'champion_pipeline' ? 'btn-primary' : ''}`}
+            onClick={() => setActiveTab('champion_pipeline')}
+          >
+            <Trophy size={14} /> 月线趋势两级选股（好股池 → 买点）
           </button>
-          <button className="btn btn-primary" disabled={screening} onClick={runScreen}>
-            <Filter size={14} /> {screening ? '正在组合筛选...' : '开始组合选股'}
+          <button
+            className={`btn ${activeTab === 'custom_lab' ? 'btn-primary' : ''}`}
+            onClick={() => setActiveTab('custom_lab')}
+          >
+            <FlaskConical size={14} /> 自定义组合选股 & 公式实验室
           </button>
         </div>
       </div>
 
       {msg && <div className="toast">{msg}</div>}
 
-      {/* Custom Indicator Importer & Formula Editor */}
-      {showEditor && (
-        <div className="card" style={{ borderColor: 'var(--accent)' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, flexWrap: 'wrap', gap: 8 }}>
-            <h2 style={{ margin: 0 }}>自定义指标代码导入器（AST 安全校验 · 支持富途/TradingView 风格公式与副图绘图）</h2>
-            <label className="btn" style={{ cursor: 'pointer' }}>
-              <Upload size={14} /> 上传 .py 文件
-              <input type="file" accept=".py,.txt" style={{ display: 'none' }} onChange={handleFileUpload} />
-            </label>
-          </div>
-
-          <div className="form-grid" style={{ marginBottom: 10 }}>
-            <div className="field">
-              <label>指标 ID（英文/下划线）</label>
-              <input value={indId} onChange={(e) => setIndId(e.target.value)} />
-            </div>
-            <div className="field">
-              <label>指标显示名称</label>
-              <input value={indName} onChange={(e) => setIndName(e.target.value)} />
-            </div>
-            <div className="field">
-              <label>用途说明</label>
-              <input value={indDesc} onChange={(e) => setIndDesc(e.target.value)} />
-            </div>
-          </div>
-
-          <div className="field" style={{ marginBottom: 10 }}>
-            <label>指标公式代码（必须定义 def compute(df): 并返回 signal / metrics / plots）</label>
-            <textarea
-              rows={12}
-              value={indCode}
-              onChange={(e) => setIndCode(e.target.value)}
-              style={{ fontFamily: 'Consolas, Menlo, monospace', fontSize: 12, lineHeight: 1.5 }}
-            />
-          </div>
-
-          <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', marginBottom: 10 }}>
-            <button className="btn" onClick={handlePreviewCode}>
-              <Play size={14} /> 试运行校验 (AAPL)
-            </button>
-            <button className="btn btn-primary" onClick={handleSaveIndicator}>
-              <CheckCircle2 size={14} /> 校验并保存导入
-            </button>
-          </div>
-
-          {editorErr && (
-            <div className="toast" style={{ borderColor: 'var(--red)', background: 'rgba(239,68,68,0.14)', color: '#fca5a5' }}>
-              {editorErr}
-            </div>
-          )}
-          {previewRes && (
-            <div className="toast" style={{ borderColor: 'var(--green)', background: 'rgba(16,185,129,0.14)', color: '#6ee7b7' }}>
-              试运行通过！AAPL 信号：<b>{previewRes.signal.toUpperCase()}</b> · 理由：{previewRes.reason} · 副图绘图线条数：{previewRes.plots?.length || 0}
-            </div>
-          )}
-
-          {/* Imported Indicators List */}
-          <div style={{ marginTop: 12 }}>
-            <div className="metric-label" style={{ marginBottom: 6 }}>已导入的自定义指标 ({customIndicators.length})：</div>
-            <div className="tag-list">
-              {customIndicators.map((c) => (
-                <span className="tag" key={c.id} style={{ padding: '5px 10px' }}>
-                  <b
-                    style={{ cursor: 'pointer', color: '#93c5fd' }}
-                    onClick={() => {
-                      setIndId(c.id);
-                      setIndName(c.name);
-                      setIndDesc(c.description || '');
-                      setIndCode(c.code || '');
-                    }}
-                    title="点击加载到编辑器修改"
-                  >
-                    {c.name} ({c.id})
-                  </b>
-                  <button onClick={() => handleDeleteIndicator(c.id)} title="删除指标">
-                    <Trash2 size={12} />
-                  </button>
-                </span>
-              ))}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Combinatorial Screener Controls */}
-      <div className="card">
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, marginBottom: 12 }}>
-          <h2 style={{ margin: 0 }}>1. 组合选股条件配置</h2>
-          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-            <button className="btn btn-success" style={{ padding: '4px 10px', fontSize: 12 }} onClick={() => applyPreset('daily')}>
-              每日标准波段 (推荐)
-            </button>
-            <button className="btn" style={{ padding: '4px 10px', fontSize: 12 }} onClick={() => applyPreset('strict')}>
-              严选高胜率
-            </button>
-            <button className="btn" style={{ padding: '4px 10px', fontSize: 12 }} onClick={() => applyPreset('explore')}>
-              宽松探索
-            </button>
-          </div>
-        </div>
-        <div className="form-grid" style={{ marginBottom: 14 }}>
-          <div className="field">
-            <label>扫描股票池范围</label>
-            <select value={scope} onChange={(e) => setScope(e.target.value as any)}>
-              <option value="nasdaq100_sp500_core">纳指100 + 标普500 核心高流动性池 (150+ 只)</option>
-              <option value="broad_market">精选美股龙头池 (60 只极速模式)</option>
-              <option value="current_universe">仅当前自选股票池</option>
-            </select>
-          </div>
-          <div className="field">
-            <label>个股最低市值 (亿美元，50 = $5B)</label>
-            <input type="number" step="10" value={minCapYi} onChange={(e) => setMinCapYi(Number(e.target.value))} />
-          </div>
-          <div className="field">
-            <label>20日日均成交额门槛 (百万美元)</label>
-            <input type="number" value={minDollarVolM} onChange={(e) => setMinDollarVolM(Number(e.target.value))} />
-          </div>
-          <div className="field">
-            <label>纳入高流动性 ETF</label>
-            <select value={String(includeEtfs)} onChange={(e) => setIncludeEtfs(e.target.value === 'true')}>
-              <option value="true">是 (ETF 自动豁免市值限制)</option>
-              <option value="false">仅个股</option>
-            </select>
-          </div>
-        </div>
-
-        {/* Non-overlapping Hard Switches */}
-        <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap', marginBottom: 14, fontSize: 13 }}>
-          <label style={{ cursor: 'pointer' }}>
-            <input type="checkbox" checked={requireAboveEma50} onChange={(e) => setRequireAboveEma50(e.target.checked)} /> 收盘站稳 EMA50 上方
-          </label>
-          <label style={{ cursor: 'pointer' }}>
-            <input type="checkbox" checked={requirePatternPass} onChange={(e) => setRequirePatternPass(e.target.checked)} /> 历史相似 K 线胜率达标 (硬门禁)
-          </label>
-          <label style={{ cursor: 'pointer' }}>
-            <input type="checkbox" checked={excludeVetoed} onChange={(e) => setExcludeVetoed(e.target.checked)} /> 排除风控一票否决标的 (财报/高波动拦截)
-          </label>
-        </div>
-
-        {/* Dynamic Rules & Custom Indicators Chips */}
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginBottom: 14, padding: '10px 12px', background: 'var(--bg-elevated)', borderRadius: 8 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 12 }}>
-            <span className="metric-label">必中动态规则：</span>
-            {(config?.dynamic_rules.rules || []).map((r) => {
-              const on = selectedRuleIds.includes(r.id);
-              return (
-                <button
-                  key={r.id}
-                  onClick={() =>
-                    setSelectedRuleIds((prev) => (prev.includes(r.id) ? prev.filter((x) => x !== r.id) : [...prev, r.id]))
-                  }
-                  style={{
-                    padding: '3px 9px',
-                    borderRadius: 6,
-                    fontSize: 12,
-                    cursor: 'pointer',
-                    border: `1px solid ${on ? '#8b5cf6' : 'var(--border)'}`,
-                    background: on ? 'rgba(139,92,246,0.22)' : 'transparent',
-                    color: on ? '#c4b5fd' : 'var(--text-muted)',
-                  }}
+      {activeTab === 'champion_pipeline' ? (
+        <>
+          {/* Unified Champion Control Bar */}
+          <div className="card" style={{ borderColor: 'rgba(16,185,129,0.45)' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10, flexWrap: 'wrap', gap: 10 }}>
+              <div>
+                <h2 style={{ margin: '0 0 4px', display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <span>标普500 + 纳指100 · 冠军版两级选股引擎</span>
+                  {mtScan && (
+                    <span className={`badge ${mtScan.spy_above_ma200 ? 'badge-green' : 'badge-amber'}`}>
+                      {mtScan.spy_above_ma200
+                        ? `SPY $${mtScan.spy_close} > MA200 ($${mtScan.spy_ma200}) · 多头满仓`
+                        : `SPY $${mtScan.spy_close} < MA200 ($${mtScan.spy_ma200}) · 熊市禁B级M4，仅A级半仓`}
+                    </span>
+                  )}
+                </h2>
+                <div className="metric-label">
+                  {mtScan?.strategy_rules_summary ||
+                    '实测冠军规则（7.5年 CAGR +14.95% · MaxDD -21.56% · Sharpe 0.90）：月线MACD(A级M3) + 4流派门禁 → 首次金叉 & 过热后35日内回踩MA20'}
+                  {mtSync?.synced_at ? ` · 上次同步自选池: ${String(mtSync.synced_at).slice(0, 16).replace('T', ' ')} UTC` : ''}
+                </div>
+              </div>
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                <select
+                  value={mtLookback}
+                  onChange={(e) => setMtLookback(Number(e.target.value))}
+                  style={{ background: 'var(--bg-elevated)', border: '1px solid var(--border)', color: 'var(--text)', padding: '6px 10px', borderRadius: 8, fontSize: 12 }}
                 >
-                  {on ? '✓ ' : '+ '}
-                  {r.name}
+                  <option value={5}>金叉窗口：近 5 个交易日</option>
+                  <option value={10}>金叉窗口：近 10 个交易日</option>
+                </select>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
+                  A级4流派门槛
+                  <input
+                    type="number"
+                    step="0.2"
+                    min="0"
+                    max="4"
+                    value={mtMinComposite}
+                    onChange={(e) => setMtMinComposite(Number(e.target.value))}
+                    style={{ width: 64, padding: '4px 6px', fontSize: 12 }}
+                  />
+                </label>
+                <label
+                  style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, cursor: 'pointer' }}
+                  title="实测 Bear 市 (SPY<=MA200) B级M4 为负期望(PF 0.73)，大盘偏空时后端会自动屏蔽"
+                >
+                  <input
+                    type="checkbox"
+                    checked={mtAllowM4}
+                    disabled={Boolean(mtScan && !mtScan.spy_above_ma200)}
+                    onChange={(e) => setMtAllowM4(e.target.checked)}
+                  />
+                  牛市含 B 级(M4){mtScan && !mtScan.spy_above_ma200 ? ' (熊市已自动锁定屏蔽)' : ''}
+                </label>
+                <button className="btn btn-primary" disabled={mtLoading} onClick={() => runMonthlyTrend(false)}>
+                  <RefreshCw size={14} /> {mtLoading ? '正在全扫 500+ 成分股...' : '一键全扫标普500+纳指100（好股池 + 买点）'}
                 </button>
-              );
-            })}
-          </div>
+                <button className="btn" disabled={mtLoading} onClick={handleSyncAutoUniverse}>
+                  <Plus size={14} /> 同步好股池到自选
+                </button>
+              </div>
+            </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 12 }}>
-            <span className="metric-label">自定义指标发出 BUY 信号：</span>
-            {customIndicators.length === 0 ? (
-              <span className="metric-label">暂无，可点击右上角导入</span>
-            ) : (
-              customIndicators.map((c) => {
-                const on = selectedCustomIds.includes(c.id);
-                return (
-                  <button
-                    key={c.id}
-                    onClick={() =>
-                      setSelectedCustomIds((prev) => (prev.includes(c.id) ? prev.filter((x) => x !== c.id) : [...prev, c.id]))
-                    }
-                    style={{
-                      padding: '3px 9px',
-                      borderRadius: 6,
-                      fontSize: 12,
-                      cursor: 'pointer',
-                      border: `1px solid ${on ? '#10b981' : 'var(--border)'}`,
-                      background: on ? 'rgba(16,185,129,0.22)' : 'transparent',
-                      color: on ? '#6ee7b7' : 'var(--text-muted)',
-                    }}
-                  >
-                    {on ? '✓ ' : '+ '}
-                    {c.name}
-                  </button>
-                );
-              })
+            {mtScan?.macro_warning && (
+              <div className="metric-label" style={{ color: '#fbbf24' }}>
+                ⚠️ {mtScan.macro_warning}
+              </div>
             )}
           </div>
-        </div>
 
-        {/* 4-School Agent Independent Score Minimums */}
-        <div className="form-grid">
-          <div className="field">
-            <label>趋势动量流派最低分 (-5~5)</label>
-            <input type="number" step="0.5" value={minTrend} onChange={(e) => setMinTrend(Number(e.target.value))} />
-          </div>
-          <div className="field">
-            <label>价值基本面/ETF 最低分 (-5~5)</label>
-            <input type="number" step="0.5" value={minValue} onChange={(e) => setMinValue(Number(e.target.value))} />
-          </div>
-          <div className="field">
-            <label>事件催化流派最低分 (-5~5)</label>
-            <input type="number" step="0.5" value={minEvent} onChange={(e) => setMinEvent(Number(e.target.value))} />
-          </div>
-          <div className="field">
-            <label>风控逆向流派最低分 (-5~5)</label>
-            <input type="number" step="0.5" value={minRisk} onChange={(e) => setMinRisk(Number(e.target.value))} />
-          </div>
-          <div className="field">
-            <label>4 流派综合分最低门槛</label>
-            <input type="number" step="0.2" value={minComposite} onChange={(e) => setMinComposite(Number(e.target.value))} />
-          </div>
-        </div>
-      </div>
+          {/* Step 1: Good Stocks Candidate Pool */}
+          <div className="card">
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10, flexWrap: 'wrap', gap: 10 }}>
+              <div>
+                <h2 style={{ margin: '0 0 4px' }}>
+                  Step 1 · 月线趋势 + 4 流派好股候选池 ({goodStocks.length} 只)
+                </h2>
+                <div className="metric-label">
+                  先找好股票：全量标普500+纳指100 通过月线 MACD 趋势 + 日线 MA20&gt;MA50 多头结构 + 4 流派门禁的优质标的池
+                </div>
+              </div>
+              {goodStocks.length > 0 && (
+                <button
+                  className="btn btn-success"
+                  onClick={() => addToMainPool(goodStocks.map((g: any) => ({ symbol: g.symbol, asset_type: 'stock' as const })))}
+                >
+                  <Plus size={14} /> 批量加入自选股票池
+                </button>
+              )}
+            </div>
 
-      {/* Candidate Pool Results Table */}
-      <div className="card">
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, flexWrap: 'wrap', gap: 10 }}>
-          <h2 style={{ margin: 0 }}>
-            2. 候选股票池结果 ({candidates.length} 只)
-          </h2>
-          {candidates.length > 0 && (
-            <button
-              className="btn btn-success"
-              onClick={() =>
-                addToMainPool(candidates.map((c: any) => ({ symbol: c.symbol, asset_type: c.asset_type })))
-              }
-            >
-              <Plus size={14} /> 批量全部加入自选股票池
-            </button>
-          )}
-        </div>
-
-        <div className="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>标的 / 公司全称</th>
-                <th>市值 / 日均成交额</th>
-                <th>现价 / 形态</th>
-                <th>4 流派独立打分 (趋/价/事/风)</th>
-                <th>综合分</th>
-                <th>动态规则 & 自定义信号</th>
-                <th>操作</th>
-              </tr>
-            </thead>
-            <tbody>
-              {candidates.length === 0 ? (
-                <tr>
-                  <td colSpan={7} className="metric-label">
-                    暂无候选股结果，调整上方组合条件后点击「开始组合选股」。
-                  </td>
-                </tr>
-              ) : (
-                candidates.map((c: any) => {
-                  const alreadyIn =
-                    Boolean(config?.universe.stocks.includes(c.symbol)) ||
-                    Boolean(config?.universe.etfs.includes(c.symbol));
-                  return (
-                    <tr key={c.symbol} onDoubleClick={() => onOpenChart(c.symbol)} title="双击看 K 线">
-                      <td>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                          <b>{c.symbol}</b>
-                          <span className={`badge ${c.asset_type === 'etf' ? 'badge-purple' : 'badge-blue'}`}>
-                            {c.asset_type.toUpperCase()}
-                          </span>
-                        </div>
-                        <div className="metric-label" style={{ fontSize: 11 }}>{c.name} · {c.sector}</div>
-                      </td>
-                      <td>
-                        <div>{c.market_cap_b ? `$${c.market_cap_b}B` : 'ETF 豁免'}</div>
-                        <div className="metric-label" style={{ fontSize: 11 }}>${c.avg_dollar_volume_m}M/日</div>
-                      </td>
-                      <td>
-                        <b>${c.close}</b>
-                        <div className="metric-label" style={{ fontSize: 11 }}>
-                          10日同型胜率 {(c.pattern_win_rate_10d * 100).toFixed(0)}%
-                        </div>
-                      </td>
-                      <td style={{ fontSize: 12 }}>
-                        {c.agent_scores.trend_momentum} / {c.agent_scores.value_fundamental} / {c.agent_scores.event_catalyst} / {c.agent_scores.risk_contrarian}
-                      </td>
-                      <td>
-                        <b className={c.composite_score >= 1.5 ? 'pos' : 'warn'}>{c.composite_score.toFixed(2)}</b>
-                      </td>
-                      <td>
-                        <div className="tag-list">
-                          {(c.triggered_rules || []).map((rn: string, idx: number) => (
-                            <span key={idx} className="badge badge-blue">{rn}</span>
-                          ))}
-                          {(c.custom_signals || []).map((cs: any) => (
-                            <span
-                              key={cs.id}
-                              className={`badge ${cs.signal === 'buy' ? 'badge-green' : cs.signal === 'sell' ? 'badge-red' : 'badge-amber'}`}
-                              title={cs.reason}
-                            >
-                              {cs.name}: {cs.signal.toUpperCase()}
-                            </span>
-                          ))}
-                        </div>
-                      </td>
-                      <td>
-                        <div style={{ display: 'flex', gap: 6 }}>
-                          <button className="btn" style={{ padding: '4px 8px', fontSize: 12 }} onClick={() => onOpenChart(c.symbol)}>
-                            <CandlestickChart size={12} /> K线
-                          </button>
-                          <button
-                            className={`btn ${alreadyIn ? '' : 'btn-success'}`}
-                            disabled={alreadyIn}
-                            style={{ padding: '4px 8px', fontSize: 12 }}
-                            onClick={() => addToMainPool([{ symbol: c.symbol, asset_type: c.asset_type }])}
-                          >
-                            {alreadyIn ? '已在池中' : '+ 入池'}
-                          </button>
-                        </div>
+            <div className="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>标的 / 行业市值</th>
+                    <th>月线级别 / 6M相对SPY</th>
+                    <th>现价 / 距 MA20</th>
+                    <th>4 流派打分 (趋/价/事/风)</th>
+                    <th>综合分</th>
+                    <th>当前择时状态</th>
+                    <th>操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {goodStocks.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="metric-label">
+                        暂无好股候选池数据，请点击上方「一键全扫标普500+纳指100（好股池 + 买点）」。
                       </td>
                     </tr>
-                  );
-                })
+                  ) : (
+                    goodStocks.map((g: any) => {
+                      const alreadyIn = Boolean(config?.universe.stocks.includes(g.symbol)) || Boolean(g.in_user_pool);
+                      const statusBadge =
+                        g.timing_status === 'buy_delayed_pullback'
+                          ? { cls: 'badge-green', txt: '🏆 过热回踩买点' }
+                          : g.timing_status === 'buy_golden_cross'
+                            ? { cls: 'badge-green', txt: '🟢 金叉可买' }
+                            : g.timing_status === 'watch_overheated'
+                              ? { cls: 'badge-amber', txt: '🟡 过热待回踩' }
+                              : { cls: 'badge-blue', txt: '多头趋势盯盘' };
+                      return (
+                        <tr key={g.symbol} onDoubleClick={() => onOpenChart(g.symbol)} title="双击看 K 线">
+                          <td>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                              <b style={{ cursor: 'pointer', color: '#60a5fa' }} onClick={() => onOpenChart(g.symbol)}>
+                                {g.symbol}
+                              </b>
+                              <span className="metric-label" style={{ fontSize: 11 }}>{g.name}</span>
+                            </div>
+                            <div className="metric-label" style={{ fontSize: 11 }}>
+                              {g.sector || '-'} · ${g.market_cap_b}B · 日均${g.adv_usd_m}M
+                            </div>
+                          </td>
+                          <td>
+                            <span className={`badge ${g.monthly_grade === 'A_M3' ? 'badge-green' : 'badge-purple'}`}>
+                              {g.monthly_label}
+                            </span>
+                            <div className="metric-label" style={{ fontSize: 11, marginTop: 3 }}>
+                              6M相对SPY {(Number(g.rs_6m_pct || 0) * 100).toFixed(1)}%
+                            </div>
+                          </td>
+                          <td>
+                            <b>${g.close}</b>
+                            <div className="metric-label" style={{ fontSize: 11 }}>
+                              距 MA20 {(Number(g.dist_to_ma20_pct || 0) * 100).toFixed(1)}%
+                            </div>
+                          </td>
+                          <td style={{ fontSize: 12 }}>
+                            {g.agent_scores
+                              ? `${g.agent_scores.trend_momentum} / ${g.agent_scores.value_fundamental} / ${g.agent_scores.event_catalyst} / ${g.agent_scores.risk_contrarian}`
+                              : '-'}
+                          </td>
+                          <td>
+                            <b className={(g.agent_composite_score ?? 0) >= 1.5 ? 'pos' : 'warn'}>
+                              {(g.agent_composite_score ?? 0).toFixed(2)}
+                            </b>
+                          </td>
+                          <td>
+                            <span className={`badge ${statusBadge.cls}`}>{statusBadge.txt}</span>
+                          </td>
+                          <td>
+                            <div style={{ display: 'flex', gap: 6 }}>
+                              <button className="btn" style={{ padding: '4px 8px', fontSize: 11 }} onClick={() => onOpenChart(g.symbol)}>
+                                <CandlestickChart size={12} /> K线
+                              </button>
+                              <button
+                                className={`btn ${alreadyIn ? '' : 'btn-success'}`}
+                                disabled={alreadyIn}
+                                style={{ padding: '4px 8px', fontSize: 11 }}
+                                onClick={() => addToMainPool([{ symbol: g.symbol, asset_type: 'stock' }])}
+                              >
+                                {alreadyIn ? '已在池中' : '+ 入池'}
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* Step 2: Actionable Entries & Overheated Watchlist */}
+          <div className="card" style={{ borderColor: 'rgba(6,182,212,0.4)' }}>
+            <h2 style={{ margin: '0 0 6px' }}>Step 2 · 今日可执行买点 & 过热待回踩盯盘</h2>
+            <div className="metric-label" style={{ marginBottom: 14 }}>
+              统一配备 2×ATR 初始止损、+2R 移至保本、MA20 下穿 MA50 死叉离场；仅在首次金叉或「过热金叉后 35 日内首次回踩 MA20」时出手
+            </div>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+              <div>
+                <h3 style={{ margin: '0 0 8px', fontSize: 14, color: '#22d3ee' }}>
+                  🏆 冠军买点 · 过热金叉后回踩 MA20 ({delayedPullbacks.length} 只)
+                </h3>
+                {renderMatchTable(
+                  delayedPullbacks,
+                  '今日暂无过热金叉后回踩到位标的（近 35 日内曾过热金叉且今日回踩 MA20 企稳时自动出现）',
+                  'buy',
+                )}
+              </div>
+
+              <div>
+                <h3 style={{ margin: '0 0 8px', fontSize: 14, color: '#34d399' }}>
+                  🟢 即刻可买 · 首次 MA20/50 金叉 ({goldenCrosses.length} 只)
+                </h3>
+                {renderMatchTable(
+                  goldenCrosses,
+                  `近 ${mtScan?.lookback_days ?? mtLookback} 个交易日暂无健康乖离的首次金叉标的`,
+                  'buy',
+                )}
+              </div>
+
+              <div>
+                <h3 style={{ margin: '0 0 8px', fontSize: 14, color: '#fbbf24' }}>
+                  🟡 过热待回踩盯盘清单 ({overheatedWatch.length} 只 · 暂不追高)
+                </h3>
+                {renderMatchTable(
+                  overheatedWatch,
+                  '当前暂无过热待回踩盯盘标的',
+                  'watch',
+                )}
+              </div>
+            </div>
+          </div>
+        </>
+      ) : (
+        <>
+          {/* Tab 2: Custom Combinatorial Screener & Formula Lab */}
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, flexWrap: 'wrap' }}>
+            <button className="btn" onClick={() => setShowEditor((v) => !v)}>
+              <Code2 size={14} /> {showEditor ? '收起自定义指标导入器' : '导入/编写自定义指标公式'}
+            </button>
+            <button className="btn btn-primary" disabled={screening} onClick={runScreen}>
+              <Filter size={14} /> {screening ? '正在组合筛选...' : '开始组合选股'}
+            </button>
+          </div>
+
+          {showEditor && (
+            <div className="card" style={{ borderColor: 'var(--accent)' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, flexWrap: 'wrap', gap: 8 }}>
+                <h2 style={{ margin: 0 }}>自定义指标代码导入器（AST 安全校验 · 支持富途/TradingView 风格公式与副图绘图）</h2>
+                <label className="btn" style={{ cursor: 'pointer' }}>
+                  <Upload size={14} /> 上传 .py 文件
+                  <input type="file" accept=".py,.txt" style={{ display: 'none' }} onChange={handleFileUpload} />
+                </label>
+              </div>
+
+              <div className="form-grid" style={{ marginBottom: 10 }}>
+                <div className="field">
+                  <label>指标 ID（英文/下划线）</label>
+                  <input value={indId} onChange={(e) => setIndId(e.target.value)} />
+                </div>
+                <div className="field">
+                  <label>指标显示名称</label>
+                  <input value={indName} onChange={(e) => setIndName(e.target.value)} />
+                </div>
+                <div className="field">
+                  <label>用途说明</label>
+                  <input value={indDesc} onChange={(e) => setIndDesc(e.target.value)} />
+                </div>
+              </div>
+
+              <div className="field" style={{ marginBottom: 10 }}>
+                <label>指标公式代码（必须定义 def compute(df): 并返回 signal / metrics / plots）</label>
+                <textarea
+                  rows={12}
+                  value={indCode}
+                  onChange={(e) => setIndCode(e.target.value)}
+                  style={{ fontFamily: 'Consolas, Menlo, monospace', fontSize: 12, lineHeight: 1.5 }}
+                />
+              </div>
+
+              <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', marginBottom: 10 }}>
+                <button className="btn" onClick={handlePreviewCode}>
+                  <Play size={14} /> 试运行校验 (AAPL)
+                </button>
+                <button className="btn btn-primary" onClick={handleSaveIndicator}>
+                  <CheckCircle2 size={14} /> 校验并保存导入
+                </button>
+              </div>
+
+              {editorErr && (
+                <div className="toast" style={{ borderColor: 'var(--red)', background: 'rgba(239,68,68,0.14)', color: '#fca5a5' }}>
+                  {editorErr}
+                </div>
               )}
-            </tbody>
-          </table>
-        </div>
-      </div>
+              {previewRes && (
+                <div className="toast" style={{ borderColor: 'var(--green)', background: 'rgba(16,185,129,0.14)', color: '#6ee7b7' }}>
+                  试运行通过！AAPL 信号：<b>{previewRes.signal.toUpperCase()}</b> · 理由：{previewRes.reason} · 副图绘图线条数：{previewRes.plots?.length || 0}
+                </div>
+              )}
+
+              <div style={{ marginTop: 12 }}>
+                <div className="metric-label" style={{ marginBottom: 6 }}>已导入的自定义指标 ({customIndicators.length})：</div>
+                <div className="tag-list">
+                  {customIndicators.map((c) => (
+                    <span className="tag" key={c.id} style={{ padding: '5px 10px' }}>
+                      <b
+                        style={{ cursor: 'pointer', color: '#93c5fd' }}
+                        onClick={() => {
+                          setIndId(c.id);
+                          setIndName(c.name);
+                          setIndDesc(c.description || '');
+                          setIndCode(c.code || '');
+                        }}
+                        title="点击加载到编辑器修改"
+                      >
+                        {c.name} ({c.id})
+                      </b>
+                      <button onClick={() => handleDeleteIndicator(c.id)} title="删除指标">
+                        <Trash2 size={12} />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Combinatorial Screener Controls */}
+          <div className="card">
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, marginBottom: 12 }}>
+              <h2 style={{ margin: 0 }}>1. 组合选股条件配置（实验模式）</h2>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                <button className="btn btn-success" style={{ padding: '4px 10px', fontSize: 12 }} onClick={() => applyPreset('daily')}>
+                  每日标准波段 (推荐)
+                </button>
+                <button className="btn" style={{ padding: '4px 10px', fontSize: 12 }} onClick={() => applyPreset('strict')}>
+                  严选高胜率
+                </button>
+                <button className="btn" style={{ padding: '4px 10px', fontSize: 12 }} onClick={() => applyPreset('explore')}>
+                  宽松探索
+                </button>
+              </div>
+            </div>
+            <div className="form-grid" style={{ marginBottom: 14 }}>
+              <div className="field">
+                <label>扫描股票池范围</label>
+                <select value={scope} onChange={(e) => setScope(e.target.value as any)}>
+                  <option value="nasdaq100_sp500_core">纳指100 + 标普500 核心高流动性池 (150+ 只)</option>
+                  <option value="broad_market">精选美股龙头池 (60 只极速模式)</option>
+                  <option value="current_universe">仅当前自选股票池</option>
+                </select>
+              </div>
+              <div className="field">
+                <label>个股最低市值 (亿美元，50 = $5B)</label>
+                <input type="number" step="10" value={minCapYi} onChange={(e) => setMinCapYi(Number(e.target.value))} />
+              </div>
+              <div className="field">
+                <label>20日日均成交额门槛 (百万美元)</label>
+                <input type="number" value={minDollarVolM} onChange={(e) => setMinDollarVolM(Number(e.target.value))} />
+              </div>
+              <div className="field">
+                <label>纳入高流动性 ETF</label>
+                <select value={String(includeEtfs)} onChange={(e) => setIncludeEtfs(e.target.value === 'true')}>
+                  <option value="true">是 (ETF 自动豁免市值限制)</option>
+                  <option value="false">仅个股</option>
+                </select>
+              </div>
+            </div>
+
+            <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap', marginBottom: 14, fontSize: 13 }}>
+              <label style={{ cursor: 'pointer' }}>
+                <input type="checkbox" checked={requireAboveEma50} onChange={(e) => setRequireAboveEma50(e.target.checked)} /> 收盘站稳 EMA50 上方
+              </label>
+              <label style={{ cursor: 'pointer' }}>
+                <input type="checkbox" checked={requirePatternPass} onChange={(e) => setRequirePatternPass(e.target.checked)} /> 历史相似 K 线胜率达标 (硬门禁)
+              </label>
+              <label style={{ cursor: 'pointer' }}>
+                <input type="checkbox" checked={excludeVetoed} onChange={(e) => setExcludeVetoed(e.target.checked)} /> 排除风控一票否决标的 (财报/高波动拦截)
+              </label>
+            </div>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginBottom: 14, padding: '10px 12px', background: 'var(--bg-elevated)', borderRadius: 8 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 12 }}>
+                <span className="metric-label">必中动态规则：</span>
+                {(config?.dynamic_rules.rules || []).map((r) => {
+                  const on = selectedRuleIds.includes(r.id);
+                  return (
+                    <button
+                      key={r.id}
+                      onClick={() =>
+                        setSelectedRuleIds((prev) => (prev.includes(r.id) ? prev.filter((x) => x !== r.id) : [...prev, r.id]))
+                      }
+                      style={{
+                        padding: '3px 9px',
+                        borderRadius: 6,
+                        fontSize: 12,
+                        cursor: 'pointer',
+                        border: `1px solid ${on ? '#8b5cf6' : 'var(--border)'}`,
+                        background: on ? 'rgba(139,92,246,0.22)' : 'transparent',
+                        color: on ? '#c4b5fd' : 'var(--text-muted)',
+                      }}
+                    >
+                      {on ? '✓ ' : '+ '}
+                      {r.name}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 12 }}>
+                <span className="metric-label">自定义指标发出 BUY 信号：</span>
+                {customIndicators.length === 0 ? (
+                  <span className="metric-label">暂无，可点击右上角导入</span>
+                ) : (
+                  customIndicators.map((c) => {
+                    const on = selectedCustomIds.includes(c.id);
+                    return (
+                      <button
+                        key={c.id}
+                        onClick={() =>
+                          setSelectedCustomIds((prev) => (prev.includes(c.id) ? prev.filter((x) => x !== c.id) : [...prev, c.id]))
+                        }
+                        style={{
+                          padding: '3px 9px',
+                          borderRadius: 6,
+                          fontSize: 12,
+                          cursor: 'pointer',
+                          border: `1px solid ${on ? '#10b981' : 'var(--border)'}`,
+                          background: on ? 'rgba(16,185,129,0.22)' : 'transparent',
+                          color: on ? '#6ee7b7' : 'var(--text-muted)',
+                        }}
+                      >
+                        {on ? '✓ ' : '+ '}
+                        {c.name}
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+
+            <div className="form-grid">
+              <div className="field">
+                <label>趋势动量流派最低分 (-5~5)</label>
+                <input type="number" step="0.5" value={minTrend} onChange={(e) => setMinTrend(Number(e.target.value))} />
+              </div>
+              <div className="field">
+                <label>价值基本面/ETF 最低分 (-5~5)</label>
+                <input type="number" step="0.5" value={minValue} onChange={(e) => setMinValue(Number(e.target.value))} />
+              </div>
+              <div className="field">
+                <label>事件催化流派最低分 (-5~5)</label>
+                <input type="number" step="0.5" value={minEvent} onChange={(e) => setMinEvent(Number(e.target.value))} />
+              </div>
+              <div className="field">
+                <label>风控逆向流派最低分 (-5~5)</label>
+                <input type="number" step="0.5" value={minRisk} onChange={(e) => setMinRisk(Number(e.target.value))} />
+              </div>
+              <div className="field">
+                <label>4 流派综合分最低门槛</label>
+                <input type="number" step="0.2" value={minComposite} onChange={(e) => setMinComposite(Number(e.target.value))} />
+              </div>
+            </div>
+          </div>
+
+          <div className="card">
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, flexWrap: 'wrap', gap: 10 }}>
+              <h2 style={{ margin: 0 }}>2. 候选股票池结果 ({candidates.length} 只)</h2>
+              {candidates.length > 0 && (
+                <button
+                  className="btn btn-success"
+                  onClick={() => addToMainPool(candidates.map((c: any) => ({ symbol: c.symbol, asset_type: c.asset_type })))}
+                >
+                  <Plus size={14} /> 批量全部加入自选股票池
+                </button>
+              )}
+            </div>
+
+            <div className="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>标的 / 公司全称</th>
+                    <th>市值 / 日均成交额</th>
+                    <th>现价 / 形态</th>
+                    <th>4 流派独立打分 (趋/价/事/风)</th>
+                    <th>综合分</th>
+                    <th>动态规则 & 自定义信号</th>
+                    <th>操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {candidates.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="metric-label">
+                        暂无候选股结果，调整上方组合条件后点击「开始组合选股」。
+                      </td>
+                    </tr>
+                  ) : (
+                    candidates.map((c: any) => {
+                      const alreadyIn =
+                        Boolean(config?.universe.stocks.includes(c.symbol)) || Boolean(config?.universe.etfs.includes(c.symbol));
+                      return (
+                        <tr key={c.symbol} onDoubleClick={() => onOpenChart(c.symbol)} title="双击看 K 线">
+                          <td>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                              <b>{c.symbol}</b>
+                              <span className={`badge ${c.asset_type === 'etf' ? 'badge-purple' : 'badge-blue'}`}>
+                                {c.asset_type.toUpperCase()}
+                              </span>
+                            </div>
+                            <div className="metric-label" style={{ fontSize: 11 }}>{c.name} · {c.sector}</div>
+                          </td>
+                          <td>
+                            <div>{c.market_cap_b ? `$${c.market_cap_b}B` : 'ETF 豁免'}</div>
+                            <div className="metric-label" style={{ fontSize: 11 }}>${c.avg_dollar_volume_m}M/日</div>
+                          </td>
+                          <td>
+                            <b>${c.close}</b>
+                            <div className="metric-label" style={{ fontSize: 11 }}>
+                              10日同型胜率 {(c.pattern_win_rate_10d * 100).toFixed(0)}%
+                            </div>
+                          </td>
+                          <td style={{ fontSize: 12 }}>
+                            {c.agent_scores.trend_momentum} / {c.agent_scores.value_fundamental} / {c.agent_scores.event_catalyst} / {c.agent_scores.risk_contrarian}
+                          </td>
+                          <td>
+                            <b className={c.composite_score >= 1.5 ? 'pos' : 'warn'}>{c.composite_score.toFixed(2)}</b>
+                          </td>
+                          <td>
+                            <div className="tag-list">
+                              {(c.triggered_rules || []).map((rn: string, idx: number) => (
+                                <span key={idx} className="badge badge-blue">{rn}</span>
+                              ))}
+                              {(c.custom_signals || []).map((cs: any) => (
+                                <span
+                                  key={cs.id}
+                                  className={`badge ${cs.signal === 'buy' ? 'badge-green' : cs.signal === 'sell' ? 'badge-red' : 'badge-amber'}`}
+                                  title={cs.reason}
+                                >
+                                  {cs.name}: {cs.signal.toUpperCase()}
+                                </span>
+                              ))}
+                            </div>
+                          </td>
+                          <td>
+                            <div style={{ display: 'flex', gap: 6 }}>
+                              <button className="btn" style={{ padding: '4px 8px', fontSize: 12 }} onClick={() => onOpenChart(c.symbol)}>
+                                <CandlestickChart size={12} /> K线
+                              </button>
+                              <button
+                                className={`btn ${alreadyIn ? '' : 'btn-success'}`}
+                                disabled={alreadyIn}
+                                style={{ padding: '4px 8px', fontSize: 12 }}
+                                onClick={() => addToMainPool([{ symbol: c.symbol, asset_type: c.asset_type }])}
+                              >
+                                {alreadyIn ? '已在池中' : '+ 入池'}
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </>
+      )}
     </div>
   );
 };

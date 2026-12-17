@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Check, X, Activity, Layers } from 'lucide-react';
+import { Check, X, Activity, Layers, RefreshCw, ShieldCheck } from 'lucide-react';
 import { api, PullbackReport } from '../services/api';
 
 interface Props {
@@ -11,6 +11,8 @@ interface Props {
   onReject: (id: string) => void;
   onClosePos: (symbol: string, qty?: number) => void;
   onPyramidAdd: (symbol: string) => void;
+  onSyncAlpaca?: () => Promise<void> | void;
+  onRunLifecycle?: () => Promise<void> | void;
 }
 
 export const ExecutionPage: React.FC<Props> = ({
@@ -22,6 +24,8 @@ export const ExecutionPage: React.FC<Props> = ({
   onReject,
   onClosePos,
   onPyramidAdd,
+  onSyncAlpaca,
+  onRunLifecycle,
 }) => {
   const [probeSymbol, setProbeSymbol] = useState(focusedSymbol || 'AAPL');
   React.useEffect(() => {
@@ -44,15 +48,39 @@ export const ExecutionPage: React.FC<Props> = ({
   const signals = watchlist?.signals || [];
   const positions = watchlist?.positions || [];
   const orders = watchlist?.orders || [];
+  const isAlpaca = watchlist?.risk?.broker === 'alpaca';
+  const lastCheckAt = watchlist?.last_lifecycle_check?.checked_at;
 
   return (
     <div className="grid" style={{ gap: 18 }}>
       <div className="header-bar">
         <div>
           <h1>小时以下择时执行、持仓管理与回踩 20 日线概率评估</h1>
-          <div className="metric-label">
-            Semi-Auto 人工审批下单 · 3 阶段止盈止损 (+1R 保本 / +2R 平半 + 2.5×ATR 吊灯) · Stop-Market 保护
+          <div className="metric-label" style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginTop: 4 }}>
+            <span className={`badge ${isAlpaca ? 'badge-green' : 'badge-blue'}`}>
+              {isAlpaca ? 'Alpaca Paper 已连通' : '本地模拟盘'}
+            </span>
+            <span>
+              Semi-Auto 人工审批下单 · 3 阶段止盈止损 (+1R 保本 / +2R 平半 + 2.5×ATR 吊灯) · Stop-Market 保护
+            </span>
+            {lastCheckAt && (
+              <span style={{ opacity: 0.8 }}>
+                · 最近巡检: {String(lastCheckAt).slice(0, 19).replace('T', ' ')} UTC
+              </span>
+            )}
           </div>
+        </div>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          {onSyncAlpaca && (
+            <button className="btn" disabled={loading} onClick={onSyncAlpaca}>
+              <RefreshCw size={14} /> 同步 Alpaca 持仓
+            </button>
+          )}
+          {onRunLifecycle && (
+            <button className="btn btn-primary" disabled={loading} onClick={onRunLifecycle}>
+              <ShieldCheck size={14} /> 立即巡检 3 阶段止盈止损
+            </button>
+          )}
         </div>
       </div>
 
@@ -152,10 +180,27 @@ export const ExecutionPage: React.FC<Props> = ({
                       </b>{' '}
                       <span className="badge badge-purple">{s.asset_type}</span>
                     </td>
-                    <td>{s.timeframe} · {s.signal_type}</td>
+                    <td>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                        {s.strategy_style === 'monthly_macd_trend' && (
+                          <span className="badge badge-green" style={{ fontSize: 10 }}>月线趋势</span>
+                        )}
+                        <span>{s.timeframe} · {s.signal_type}</span>
+                      </div>
+                      {s.notes && (
+                        <div className="metric-label" style={{ fontSize: 11, marginTop: 2 }}>
+                          {s.notes}
+                        </div>
+                      )}
+                    </td>
                     <td>${s.entry_price}</td>
                     <td className="neg">${s.initial_stop_price} (${s.one_r})</td>
-                    <td>${s.breakeven_trigger_price} / <span className="pos">${s.scale_out_price}</span></td>
+                    <td>
+                      ${s.breakeven_trigger_price} /{' '}
+                      <span className="pos">
+                        {s.strategy_style === 'monthly_macd_trend' ? '死叉离场' : `$${s.scale_out_price}`}
+                      </span>
+                    </td>
                     <td>{s.suggested_shares} 股 (${s.risk_amount})</td>
                     <td>
                       <span className={`badge ${s.status === 'executed' ? 'badge-green' : s.status === 'pending_approval' ? 'badge-amber' : 'badge-blue'}`}>
