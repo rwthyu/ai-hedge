@@ -228,3 +228,48 @@ def test_incremental_daily_merge_and_split_guard():
     split_dl = dl.copy()
     split_dl["close"] = split_dl["close"] * 0.5
     assert MarketDataLoader._merge_incremental_daily(ex, split_dl) is None
+
+
+def test_watchlist_positions_include_pnl_pct_and_weights(tmp_path):
+    app = create_app(
+        config_path=tmp_path / "strategy_config.yaml",
+        db_path=tmp_path / "test.db",
+        cache_dir=tmp_path / "cache",
+        data_mode="synthetic",
+        custom_indicators_dir=tmp_path / "custom_inds",
+    )
+    client = TestClient(app)
+    risk_cfg = app.state.config_manager.load().risk_execution
+
+    # Open two positions: AAPL (100 shares @ $100) and MSFT (50 shares @ $200)
+    app.state.broker.submit_entry_order("AAPL", "stock", 100, 100.0, 95.0, risk_cfg)
+    app.state.broker.submit_entry_order("MSFT", "stock", 50, 200.0, 190.0, risk_cfg)
+
+    # Mark AAPL +10% ($110) and MSFT -5% ($190)
+    aapl = app.state.db.get_position("AAPL")
+    aapl["current_price"] = 110.0
+    aapl["unrealized_pnl"] = 1000.0
+    app.state.db.save_position(aapl)
+
+    msft = app.state.db.get_position("MSFT")
+    msft["current_price"] = 190.0
+    msft["unrealized_pnl"] = -500.0
+    app.state.db.save_position(msft)
+
+    resp = client.get("/api/execution/watchlist")
+    assert resp.status_code == 200
+    data = resp.json()
+    equity = data["risk"]["equity"]
+    # Initial cash 100_000 - 10_000 - 10_000 = 80_000; holdings = 11_000 + 9_500 = 20_500; equity = 100_500
+    assert equity == 100500.0
+
+    by_sym = {p["symbol"]: p for p in data["positions"]}
+    assert by_sym["AAPL"]["market_value"] == 11000.0
+    assert by_sym["AAPL"]["unrealized_pnl_pct"] == 0.1
+    assert by_sym["AAPL"]["portfolio_weight_pct"] == round(11000.0 / 100500.0, 4)
+    assert by_sym["AAPL"]["holdings_weight_pct"] == round(11000.0 / 20500.0, 4)
+
+    assert by_sym["MSFT"]["market_value"] == 9500.0
+    assert by_sym["MSFT"]["unrealized_pnl_pct"] == -0.05
+    assert by_sym["MSFT"]["portfolio_weight_pct"] == round(9500.0 / 100500.0, 4)
+    assert by_sym["MSFT"]["holdings_weight_pct"] == round(9500.0 / 20500.0, 4)

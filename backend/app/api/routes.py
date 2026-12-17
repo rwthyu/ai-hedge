@@ -233,11 +233,29 @@ def get_watchlist(request: Request):
     db = request.app.state.db
     broker = request.app.state.broker
     cfg = request.app.state.config_manager.load()
+    positions = broker.list_positions()
+    risk = broker.get_risk_status(cfg.risk_execution)
+    total_holdings_value = sum(p.qty * p.current_price for p in positions)
+    equity = float(risk.equity or 0.0)
+
+    enriched_positions = []
+    for p in positions:
+        d = p.model_dump()
+        market_value = p.qty * p.current_price
+        cost_basis = p.qty * p.avg_entry_price
+        d["market_value"] = round(market_value, 2)
+        d["unrealized_pnl_pct"] = round(p.unrealized_pnl / cost_basis, 4) if cost_basis > 0 else 0.0
+        d["portfolio_weight_pct"] = round(market_value / equity, 4) if equity > 0 else 0.0
+        d["holdings_weight_pct"] = (
+            round(market_value / total_holdings_value, 4) if total_holdings_value > 0 else 0.0
+        )
+        enriched_positions.append(d)
+
     return {
         "signals": db.list_signals(limit=50),
-        "positions": [p.model_dump() for p in broker.list_positions()],
+        "positions": enriched_positions,
         "orders": [o.model_dump() for o in broker.list_orders(limit=50)],
-        "risk": broker.get_risk_status(cfg.risk_execution).model_dump(),
+        "risk": risk.model_dump(),
     }
 
 

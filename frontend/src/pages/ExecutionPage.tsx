@@ -187,50 +187,104 @@ export const ExecutionPage: React.FC<Props> = ({
       <div className="card">
         <h2>2. 当前持仓与 3 阶段追踪止损状态</h2>
         <div className="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>标的</th>
-                <th>股数</th>
-                <th>成本 / 现价</th>
-                <th>当前 Stop-Market</th>
-                <th>浮盈 (R)</th>
-                <th>阶段 / 动态规则</th>
-                <th>操作</th>
-              </tr>
-            </thead>
-            <tbody>
-              {positions.length === 0 ? (
-                <tr><td colSpan={7} className="metric-label">当前无持仓</td></tr>
-              ) : (
-                positions.map((p: any) => (
-                  <tr key={p.symbol}>
-                    <td><b>{p.symbol}</b></td>
-                    <td>{p.qty}</td>
-                    <td>${p.avg_entry_price} / ${p.current_price}</td>
-                    <td className="neg">${p.current_stop_price}</td>
-                    <td className={p.unrealized_pnl >= 0 ? 'pos' : 'neg'}>
-                      ${p.unrealized_pnl} ({p.unrealized_r}R)
-                    </td>
-                    <td>
-                      <span className="badge badge-blue">{p.stage}</span>
-                      {p.extend_hold_active && <span className="badge badge-green" style={{ marginLeft: 6 }}>MA20/60续持</span>}
-                    </td>
-                    <td>
-                      <div style={{ display: 'flex', gap: 6 }}>
-                        <button className="btn" disabled={loading} onClick={() => onPyramidAdd(p.symbol)}>
-                          <Layers size={12} /> 金字塔加仓
-                        </button>
-                        <button className="btn btn-danger" disabled={loading} onClick={() => onClosePos(p.symbol)}>
-                          平仓
-                        </button>
-                      </div>
-                    </td>
+          {(() => {
+            const equity = watchlist?.risk?.equity ?? 0;
+            const totalHoldingsValue = positions.reduce(
+              (acc: number, x: any) => acc + (x.market_value ?? x.qty * x.current_price),
+              0
+            );
+            return (
+              <table>
+                <thead>
+                  <tr>
+                    <th>标的</th>
+                    <th>股数 / 市值</th>
+                    <th>占整体比重</th>
+                    <th>成本 / 现价</th>
+                    <th>当前 Stop-Market</th>
+                    <th>浮盈 / 盈亏比</th>
+                    <th>阶段 / 动态规则</th>
+                    <th>操作</th>
                   </tr>
-                ))
-              )}
-            </tbody>
-          </table>
+                </thead>
+                <tbody>
+                  {positions.length === 0 ? (
+                    <tr><td colSpan={8} className="metric-label">当前无持仓</td></tr>
+                  ) : (
+                    positions.map((p: any) => {
+                      const marketValue = p.market_value ?? p.qty * p.current_price;
+                      const costBasis = p.qty * p.avg_entry_price;
+                      const pnlPct =
+                        typeof p.unrealized_pnl_pct === 'number'
+                          ? p.unrealized_pnl_pct
+                          : costBasis > 0
+                            ? p.unrealized_pnl / costBasis
+                            : 0;
+                      const portfolioWeight =
+                        typeof p.portfolio_weight_pct === 'number'
+                          ? p.portfolio_weight_pct
+                          : equity > 0
+                            ? marketValue / equity
+                            : 0;
+                      const holdingsWeight =
+                        typeof p.holdings_weight_pct === 'number'
+                          ? p.holdings_weight_pct
+                          : totalHoldingsValue > 0
+                            ? marketValue / totalHoldingsValue
+                            : 0;
+                      return (
+                        <tr key={p.symbol}>
+                          <td><b>{p.symbol}</b></td>
+                          <td>
+                            {p.qty} 股 (${marketValue.toLocaleString(undefined, { maximumFractionDigits: 0 })})
+                          </td>
+                          <td
+                            title={`占总净值 ${(portfolioWeight * 100).toFixed(2)}% / 占持仓市值 ${(holdingsWeight * 100).toFixed(2)}%`}
+                          >
+                            <div><b>{(portfolioWeight * 100).toFixed(1)}%</b></div>
+                            <div style={{ fontSize: 11, color: '#94a3b8' }}>
+                              持仓 {(holdingsWeight * 100).toFixed(1)}%
+                            </div>
+                          </td>
+                          <td>${p.avg_entry_price} / ${p.current_price}</td>
+                          <td className="neg">${p.current_stop_price}</td>
+                          <td className={p.unrealized_pnl >= 0 ? 'pos' : 'neg'}>
+                            <div>
+                              {p.unrealized_pnl >= 0 ? '+' : '-'}$
+                              {Math.abs(p.unrealized_pnl).toLocaleString(undefined, {
+                                minimumFractionDigits: 2,
+                                maximumFractionDigits: 2,
+                              })}{' '}
+                              ({pnlPct >= 0 ? '+' : ''}
+                              {(pnlPct * 100).toFixed(2)}%)
+                            </div>
+                            <div style={{ fontSize: 11, opacity: 0.85 }}>
+                              {p.unrealized_r >= 0 ? '+' : ''}
+                              {p.unrealized_r}R
+                            </div>
+                          </td>
+                          <td>
+                            <span className="badge badge-blue">{p.stage}</span>
+                            {p.extend_hold_active && <span className="badge badge-green" style={{ marginLeft: 6 }}>MA20/60续持</span>}
+                          </td>
+                          <td>
+                            <div style={{ display: 'flex', gap: 6 }}>
+                              <button className="btn" disabled={loading} onClick={() => onPyramidAdd(p.symbol)}>
+                                <Layers size={12} /> 金字塔加仓
+                              </button>
+                              <button className="btn btn-danger" disabled={loading} onClick={() => onClosePos(p.symbol)}>
+                                平仓
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            );
+          })()}
         </div>
       </div>
 
