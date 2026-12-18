@@ -3,8 +3,10 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import threading
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Literal
@@ -82,6 +84,33 @@ BUILTIN_METADATA: dict[str, dict] = {
     "SOXX": {"type": "etf", "name": "iShares Semiconductor ETF", "sector": "Semiconductors ETF", "aum": 1.5e10, "exp": 0.0035, "price": 225.0, "vol": 4.5e6},
     "VOO": {"type": "etf", "name": "Vanguard S&P 500 ETF", "sector": "Broad Market ETF", "aum": 5.5e11, "exp": 0.0003, "price": 546.0, "vol": 5.2e6},
     "QQQM": {"type": "etf", "name": "Invesco NASDAQ 100 ETF", "sector": "Nasdaq-100 ETF", "aum": 3.8e10, "exp": 0.0015, "price": 212.0, "vol": 2.8e6},
+    "CSCO": {"type": "stock", "name": "Cisco Systems, Inc.", "sector": "Technology", "cap": 2.3e11, "pe": 24.0, "fpe": 15.5, "price": 58.0, "vol": 18e6},
+    "FTNT": {"type": "stock", "name": "Fortinet, Inc.", "sector": "Cybersecurity", "cap": 7.4e10, "pe": 44.0, "fpe": 38.0, "price": 96.0, "vol": 5.2e6},
+    "ANET": {"type": "stock", "name": "Arista Networks, Inc.", "sector": "Technology", "cap": 1.4e11, "pe": 48.0, "fpe": 40.0, "price": 112.0, "vol": 12e6},
+    "BLK": {"type": "stock", "name": "BlackRock, Inc.", "sector": "Financials", "cap": 1.5e11, "pe": 24.5, "fpe": 21.0, "price": 1020.0, "vol": 0.6e6},
+    "ISRG": {"type": "stock", "name": "Intuitive Surgical, Inc.", "sector": "Healthcare", "cap": 1.9e11, "pe": 82.0, "fpe": 68.0, "price": 535.0, "vol": 1.6e6},
+    "ABNB": {"type": "stock", "name": "Airbnb, Inc.", "sector": "Consumer Cyclical", "cap": 8.6e10, "pe": 34.0, "fpe": 28.0, "price": 135.0, "vol": 4.2e6},
+    "ETN": {"type": "stock", "name": "Eaton Corporation, PLC", "sector": "Industrials", "cap": 1.4e11, "pe": 37.0, "fpe": 30.0, "price": 355.0, "vol": 2.2e6},
+    "DIS": {"type": "stock", "name": "The Walt Disney Company", "sector": "Communication Services", "cap": 2.0e11, "pe": 38.0, "fpe": 20.0, "price": 112.0, "vol": 9.5e6},
+    "ICE": {"type": "stock", "name": "Intercontinental Exchange Inc.", "sector": "Financials", "cap": 9.0e10, "pe": 35.0, "fpe": 24.0, "price": 158.0, "vol": 2.8e6},
+    "INTU": {"type": "stock", "name": "Intuit Inc.", "sector": "Technology", "cap": 1.8e11, "pe": 62.0, "fpe": 32.0, "price": 640.0, "vol": 1.5e6},
+    "MCD": {"type": "stock", "name": "McDonald's Corporation", "sector": "Consumer Cyclical", "cap": 2.1e11, "pe": 25.5, "fpe": 23.0, "price": 292.0, "vol": 3.1e6},
+    "REGN": {"type": "stock", "name": "Regeneron Pharmaceuticals, Inc.", "sector": "Healthcare", "cap": 8.2e10, "pe": 20.0, "fpe": 16.5, "price": 760.0, "vol": 0.9e6},
+    "GNRC": {"type": "stock", "name": "Generac Holdings Inc.", "sector": "Industrials", "cap": 9.5e9, "pe": 32.0, "fpe": 20.0, "price": 160.0, "vol": 0.9e6},
+    "DLTR": {"type": "stock", "name": "Dollar Tree, Inc.", "sector": "Consumer Defensive", "cap": 1.5e10, "pe": 16.0, "fpe": 13.0, "price": 72.0, "vol": 3.5e6},
+    "LH": {"type": "stock", "name": "Labcorp Holdings Inc.", "sector": "Healthcare", "cap": 2.0e10, "pe": 26.0, "fpe": 15.0, "price": 235.0, "vol": 0.7e6},
+    "APP": {"type": "stock", "name": "AppLovin Corporation", "sector": "Technology", "cap": 1.1e11, "pe": 90.0, "fpe": 55.0, "price": 325.0, "vol": 6.5e6},
+    "CDW": {"type": "stock", "name": "CDW Corporation", "sector": "Technology", "cap": 2.4e10, "pe": 22.0, "fpe": 18.0, "price": 180.0, "vol": 1.1e6},
+    "MRNA": {"type": "stock", "name": "Moderna, Inc.", "sector": "Healthcare", "cap": 1.6e10, "pe": 30.0, "fpe": 25.0, "price": 42.0, "vol": 9.0e6},
+    "CBOE": {"type": "stock", "name": "Cboe Global Markets, Inc.", "sector": "Financials", "cap": 2.1e10, "pe": 27.0, "fpe": 22.0, "price": 200.0, "vol": 0.8e6},
+    "SN": {"type": "stock", "name": "SharkNinja, Inc.", "sector": "Consumer Cyclical", "cap": 1.4e10, "pe": 32.0, "fpe": 21.0, "price": 100.0, "vol": 1.5e6},
+    "MSI": {"type": "stock", "name": "Motorola Solutions, Inc.", "sector": "Technology", "cap": 7.8e10, "pe": 48.0, "fpe": 33.0, "price": 465.0, "vol": 0.7e6},
+    "AMGN": {"type": "stock", "name": "Amgen Inc.", "sector": "Healthcare", "cap": 1.5e11, "pe": 35.0, "fpe": 14.0, "price": 280.0, "vol": 2.8e6},
+    "TMO": {"type": "stock", "name": "Thermo Fisher Scientific Inc.", "sector": "Healthcare", "cap": 2.0e11, "pe": 32.0, "fpe": 23.0, "price": 530.0, "vol": 1.6e6},
+    "A": {"type": "stock", "name": "Agilent Technologies, Inc.", "sector": "Healthcare", "cap": 3.9e10, "pe": 30.0, "fpe": 24.0, "price": 136.0, "vol": 1.7e6},
+    "OKTA": {"type": "stock", "name": "Okta, Inc.", "sector": "Cybersecurity", "cap": 1.4e10, "pe": 55.0, "fpe": 28.0, "price": 82.0, "vol": 2.6e6},
+    "DGX": {"type": "stock", "name": "Quest Diagnostics Incorporated", "sector": "Healthcare", "cap": 1.8e10, "pe": 21.0, "fpe": 16.5, "price": 160.0, "vol": 0.9e6},
+    "IEF": {"type": "etf", "name": "iShares 7-10 Year Treasury Bond ETF", "sector": "Fixed Income ETF", "aum": 3.2e10, "exp": 0.0015, "price": 95.0, "vol": 8.0e6},
     "^GSPC": {"type": "etf", "name": "S&P 500 Index (标普500)", "sector": "US Index", "price": 6050.0, "vol": 3.5e9},
     "^IXIC": {"type": "etf", "name": "NASDAQ Composite (纳斯达克综合指数)", "sector": "US Index", "price": 19600.0, "vol": 5.2e9},
     "^SOX": {"type": "etf", "name": "PHLX Semiconductor Index (费城半导体指数)", "sector": "Semiconductor Index", "price": 5120.0, "vol": 4.0e8},
@@ -268,6 +297,47 @@ class MarketDataLoader:
         self.mode = (mode or os.getenv("MARKET_DATA_MODE", "auto")).lower()
         self.last_source: str = "synthetic"
         self._metadata_cache: dict[str, tuple[float, AssetMetadata]] = {}
+        self._bg_lock = threading.Lock()
+        self._bg_refresh_inflight: set[str] = set()
+        self._bg_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="mkt-bg")
+
+    def _schedule_bg_refresh(self, key: str, fn) -> None:
+        with self._bg_lock:
+            if key in self._bg_refresh_inflight:
+                return
+            self._bg_refresh_inflight.add(key)
+
+        def _runner() -> None:
+            try:
+                fn()
+            except Exception:
+                pass
+            finally:
+                with self._bg_lock:
+                    self._bg_refresh_inflight.discard(key)
+
+        try:
+            self._bg_executor.submit(_runner)
+        except Exception:
+            with self._bg_lock:
+                self._bg_refresh_inflight.discard(key)
+
+    def get_cached_metadata_fast(self, symbol: str) -> AssetMetadata | None:
+        """Return cached metadata from memory or disk without network I/O."""
+        cached = self._metadata_cache.get(symbol)
+        if cached:
+            return cached[1]
+        meta_cache_file = self.cache_dir / f"{symbol}_meta.json"
+        if meta_cache_file.exists():
+            try:
+                disk_meta = AssetMetadata.model_validate(
+                    json.loads(meta_cache_file.read_text(encoding="utf-8"))
+                )
+                self._metadata_cache[symbol] = (time.monotonic(), disk_meta)
+                return disk_meta
+            except Exception:
+                return None
+        return None
 
     def get_active_universe(self, cfg: StrategyConfigModel) -> list[tuple[str, Literal["stock", "etf"]]]:
         items: list[tuple[str, Literal["stock", "etf"]]] = [(s, "stock") for s in cfg.universe.stocks]
@@ -384,7 +454,13 @@ class MarketDataLoader:
         merged = merged[~merged.index.duplicated(keep="last")].sort_index()
         return merged
 
-    def load_daily_ohlcv(self, symbol: str, years: int = 5, force_refresh: bool = False) -> pd.DataFrame:
+    def load_daily_ohlcv(
+        self,
+        symbol: str,
+        years: int = 5,
+        force_refresh: bool = False,
+        allow_stale: bool = False,
+    ) -> pd.DataFrame:
         cache_file = self.cache_dir / f"{symbol}_1d_{years}y.parquet"
         existing: pd.DataFrame | None = None
         if cache_file.exists():
@@ -392,6 +468,15 @@ class MarketDataLoader:
             if not force_refresh and existing is not None and len(existing) >= 1:
                 mtime = datetime.fromtimestamp(cache_file.stat().st_mtime, tz=timezone.utc)
                 if datetime.now(timezone.utc) - mtime < timedelta(hours=12):
+                    return existing
+                if allow_stale:
+                    if self.mode in ("auto", "live"):
+                        self._schedule_bg_refresh(
+                            f"daily:{symbol}:{years}",
+                            lambda: self.load_daily_ohlcv(
+                                symbol, years=years, force_refresh=True, allow_stale=False
+                            ),
+                        )
                     return existing
 
         if self.mode in ("auto", "live"):
@@ -447,13 +532,16 @@ class MarketDataLoader:
         symbol: str,
         interval: Literal["15m", "30m", "1H", "1D", "1W", "1M"] = "1D",
         force_refresh: bool = False,
+        allow_stale: bool = False,
     ) -> pd.DataFrame:
         """Load deep OHLCV history for any chart timeframe (15m, 30m, 1H, 1D, 1W, 1M)."""
         if interval in ("15m", "30m", "1H"):
             return self.load_intraday_ohlcv(symbol, timeframe=interval, extended_history=True)
 
         years = 10 if interval == "1D" else 20
-        daily = self.load_daily_ohlcv(symbol, years=years, force_refresh=force_refresh)
+        daily = self.load_daily_ohlcv(
+            symbol, years=years, force_refresh=force_refresh, allow_stale=allow_stale
+        )
         if interval == "1D":
             return daily
 
@@ -534,6 +622,7 @@ class MarketDataLoader:
         symbol: str,
         asset_type: Literal["stock", "etf"],
         daily_df: pd.DataFrame,
+        allow_stale: bool = False,
     ) -> AssetMetadata:
         recent = daily_df.tail(20)
         avg_vol = float(recent["volume"].mean()) if len(recent) else 0.0
@@ -562,12 +651,37 @@ class MarketDataLoader:
             meta_cache_file = self.cache_dir / f"{symbol}_meta.json"
             if meta_cache_file.exists():
                 mtime = datetime.fromtimestamp(meta_cache_file.stat().st_mtime, tz=timezone.utc)
-                if datetime.now(timezone.utc) - mtime < timedelta(hours=24):
+                is_fresh = datetime.now(timezone.utc) - mtime < timedelta(hours=24)
+                if is_fresh or allow_stale:
                     try:
                         disk_meta = AssetMetadata.model_validate(
                             json.loads(meta_cache_file.read_text(encoding="utf-8"))
                         )
                         self._metadata_cache[symbol] = (now_ts, disk_meta)
+                        if not is_fresh and allow_stale:
+                            def _bg_meta() -> None:
+                                fresh = self._fetch_yfinance_metadata(
+                                    symbol,
+                                    asset_type,
+                                    avg_vol,
+                                    avg_dollar_vol,
+                                    last_close,
+                                    latest_vol=latest_vol,
+                                    latest_dollar_vol=latest_dollar_vol,
+                                    w52_high=w52_high,
+                                    w52_low=w52_low,
+                                )
+                                if fresh is not None:
+                                    self._metadata_cache[symbol] = (time.monotonic(), fresh)
+                                    try:
+                                        meta_cache_file.write_text(
+                                            json.dumps(fresh.model_dump(), ensure_ascii=False),
+                                            encoding="utf-8",
+                                        )
+                                    except Exception:
+                                        pass
+
+                            self._schedule_bg_refresh(f"meta:{symbol}", _bg_meta)
                         return disk_meta.model_copy(
                             update={
                                 "avg_daily_volume_20d": avg_vol,

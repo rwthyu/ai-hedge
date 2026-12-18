@@ -247,7 +247,15 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
   const [poolPage, setPoolPage] = useState<number>(1);
   const [poolMetaMap, setPoolMetaMap] = useState<
     Record<string, { symbol: string; name: string; sector: string; asset_type: string; category: string }>
-  >({});
+  >(() => {
+    try {
+      const cached = localStorage.getItem('tv_pool_meta_cache_v1');
+      if (cached) return JSON.parse(cached);
+    } catch {
+      // ignore
+    }
+    return {};
+  });
   const [ctxMenu, setCtxMenu] = useState<{ symbol: string; x: number; y: number } | null>(null);
 
   useEffect(() => {
@@ -296,10 +304,17 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
   };
 
   useEffect(() => {
-    if (!config) return;
     api
       .getPoolMetadata()
-      .then((res) => setPoolMetaMap(res.items || {}))
+      .then((res) => {
+        const items = res.items || {};
+        setPoolMetaMap(items);
+        try {
+          localStorage.setItem('tv_pool_meta_cache_v1', JSON.stringify(items));
+        } catch {
+          // ignore
+        }
+      })
       .catch(() => {});
   }, [config?.universe.stocks.join(','), config?.universe.etfs.join(',')]);
   const [creatingGroup, setCreatingGroup] = useState<boolean>(false);
@@ -506,6 +521,7 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
   // Switching stocks or clicking a stock in the watchlist always resets to the latest time.
   const savedRangeRef = useRef<{ key: string; range: LogicalRange } | null>(null);
   const latestCandleReqIdRef = useRef<number>(0);
+  const candleCacheRef = useRef<Map<string, { ts: number; data: any }>>(new Map());
   const [resetViewNonce, setResetViewNonce] = useState<number>(0);
 
   useEffect(() => {
@@ -526,9 +542,23 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
 
   const loadCandles = async (sym: string, iv: IntervalOpt, forceRefresh = false) => {
     const reqId = ++latestCandleReqIdRef.current;
+    const cacheKey = `${sym.trim().toUpperCase()}__${iv}`;
+    if (!forceRefresh) {
+      const cached = candleCacheRef.current.get(cacheKey);
+      if (cached && Date.now() - cached.ts < 60_000) {
+        setChartPayload(cached.data);
+        setLoading(false);
+        return;
+      }
+    }
     setLoading(true);
     try {
       const data = await api.getMarketCandles(sym, iv, forceRefresh);
+      if (candleCacheRef.current.size >= 60) {
+        const oldestKey = candleCacheRef.current.keys().next().value;
+        if (oldestKey) candleCacheRef.current.delete(oldestKey);
+      }
+      candleCacheRef.current.set(cacheKey, { ts: Date.now(), data });
       if (reqId !== latestCandleReqIdRef.current) return;
       setChartPayload(data);
       setLastUpdated(new Date().toLocaleTimeString());
@@ -2589,14 +2619,14 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
                       return (
                         <div
                           key={s}
-                          onDoubleClick={() => selectSymbol(s)}
+                          onClick={() => selectSymbol(s)}
                           onContextMenu={(e) => {
                             e.preventDefault();
                             const x = Math.min(e.clientX, window.innerWidth - 210);
                             const y = Math.min(e.clientY, window.innerHeight - 320);
                             setCtxMenu({ symbol: s, x: Math.max(8, x), y: Math.max(8, y) });
                           }}
-                          title={`${s}${fullName ? ` - ${fullName}` : ''}${catTag ? ` [${catTag}]` : ''}（双击看K线 · 右键转到其他组）`}
+                          title={`${s}${fullName ? ` - ${fullName}` : ''}${catTag ? ` [${catTag}]` : ''}（点击看K线 · 右键转到其他组）`}
                           style={{
                             display: 'flex',
                             justifyContent: 'space-between',

@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from typing import Literal
 
+import numpy as np
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
@@ -23,6 +26,11 @@ from app.core.rule_engine import (
 from app.schemas.models import LiquidityFiltersConfig, StrategyConfigModel
 
 router = APIRouter(prefix="/api")
+
+_CHART_CACHE_LOCK = threading.Lock()
+_CHART_CACHE_TTL_SEC = 60.0
+_CHART_CANDLES_CACHE: dict[tuple[str, str, int], tuple[float, dict]] = {}
+_CHART_INDICES_CACHE: dict[tuple[str, int], tuple[float, dict]] = {}
 
 
 class CircuitBreakerRequest(BaseModel):
@@ -756,51 +764,138 @@ def auto_execute_etf_sleeve(payload: EtfAutoExecuteRequest, request: Request):
 
 def _df_to_chart_payload(df, is_intraday: bool) -> list[dict]:
     ind = compute_indicators_df(df)
-    rows: list[dict] = []
-    for ts, r in ind.iterrows():
-        t_val = int(ts.timestamp()) if is_intraday else str(ts)[:10]
-        rows.append(
-            {
-                "time": t_val,
-                "open": round(float(r["open"]), 4),
-                "high": round(float(r["high"]), 4),
-                "low": round(float(r["low"]), 4),
-                "close": round(float(r["close"]), 4),
-                "volume": round(float(r["volume"]), 2),
-                "ma5": round(float(r["ma5"]), 4),
-                "ma10": round(float(r["ma10"]), 4),
-                "ma20": round(float(r["ma20"]), 4),
-                "ma50": round(float(r["ma50"]), 4),
-                "ma60": round(float(r["ma60"]), 4),
-                "ma120": round(float(r["ma120"]), 4),
-                "ema20": round(float(r["ema20"]), 4),
-                "ema50": round(float(r["ema50"]), 4),
-                "ema200": round(float(r["ema200"]), 4),
-                "boll_upper": round(float(r["boll_upper"]), 4),
-                "boll_mid": round(float(r["boll_mid"]), 4),
-                "boll_lower": round(float(r["boll_lower"]), 4),
-                "vwap": round(float(r["vwap"]), 4),
-                "macd": round(float(r["macd"]), 4),
-                "macd_signal": round(float(r["macd_signal"]), 4),
-                "macd_hist": round(float(r["macd_hist"]), 4),
-                "macd2": round(float(r["macd2"]), 4),
-                "macd_second_gold_cross": bool(r.get("macd_second_gold_cross", False)),
-                "macd_kdj_gold_cross": bool(r.get("macd_kdj_gold_cross", False)),
-                "rsi14": round(float(r["rsi14"]), 2),
-                "adx14": round(float(r["adx14"]), 2),
-                "atr14": round(float(r["atr14"]), 4),
-                "kdj_k": round(float(r["kdj_k"]), 2),
-                "kdj_d": round(float(r["kdj_d"]), 2),
-                "kdj_j": round(float(r["kdj_j"]), 2),
-                "obv": round(float(r["obv"]), 2),
-                "cci20": round(float(r["cci20"]), 2),
-                "obos_trend": round(float(r["obos_trend"]), 2),
-                "obos_rsi21": round(float(r["obos_rsi21"]), 2),
-                "obos_oversold_sig": bool(r.get("obos_oversold_sig", False)),
-                "obos_risk_sig": bool(r.get("obos_risk_sig", False)),
-            }
+    n = len(ind)
+    if n == 0:
+        return []
+
+    times = [int(ts.timestamp()) for ts in ind.index] if is_intraday else [str(ts)[:10] for ts in ind.index]
+
+    def _num(col: str, digits: int) -> list[float]:
+        return np.round(ind[col].to_numpy(dtype=float), digits).tolist()
+
+    def _flag(col: str) -> list[bool]:
+        if col in ind.columns:
+            return ind[col].fillna(False).astype(bool).tolist()
+        return [False] * n
+
+    return [
+        {
+            "time": t,
+            "open": o,
+            "high": h,
+            "low": l,
+            "close": c,
+            "volume": v,
+            "ma5": m5,
+            "ma10": m10,
+            "ma20": m20,
+            "ma50": m50,
+            "ma60": m60,
+            "ma120": m120,
+            "ema20": e20,
+            "ema50": e50,
+            "ema200": e200,
+            "boll_upper": bu,
+            "boll_mid": bm,
+            "boll_lower": bl,
+            "vwap": vw,
+            "macd": mc,
+            "macd_signal": mcs,
+            "macd_hist": mch,
+            "macd2": mc2,
+            "macd_second_gold_cross": msgc,
+            "macd_kdj_gold_cross": mkgc,
+            "rsi14": r14,
+            "adx14": a14,
+            "atr14": at14,
+            "kdj_k": kk,
+            "kdj_d": kd,
+            "kdj_j": kj,
+            "obv": ob,
+            "cci20": cc,
+            "obos_trend": ot,
+            "obos_rsi21": or21,
+            "obos_oversold_sig": oos,
+            "obos_risk_sig": ors,
+        }
+        for (
+            t,
+            o,
+            h,
+            l,
+            c,
+            v,
+            m5,
+            m10,
+            m20,
+            m50,
+            m60,
+            m120,
+            e20,
+            e50,
+            e200,
+            bu,
+            bm,
+            bl,
+            vw,
+            mc,
+            mcs,
+            mch,
+            mc2,
+            msgc,
+            mkgc,
+            r14,
+            a14,
+            at14,
+            kk,
+            kd,
+            kj,
+            ob,
+            cc,
+            ot,
+            or21,
+            oos,
+            ors,
+        ) in zip(
+            times,
+            _num("open", 4),
+            _num("high", 4),
+            _num("low", 4),
+            _num("close", 4),
+            _num("volume", 2),
+            _num("ma5", 4),
+            _num("ma10", 4),
+            _num("ma20", 4),
+            _num("ma50", 4),
+            _num("ma60", 4),
+            _num("ma120", 4),
+            _num("ema20", 4),
+            _num("ema50", 4),
+            _num("ema200", 4),
+            _num("boll_upper", 4),
+            _num("boll_mid", 4),
+            _num("boll_lower", 4),
+            _num("vwap", 4),
+            _num("macd", 4),
+            _num("macd_signal", 4),
+            _num("macd_hist", 4),
+            _num("macd2", 4),
+            _flag("macd_second_gold_cross"),
+            _flag("macd_kdj_gold_cross"),
+            _num("rsi14", 2),
+            _num("adx14", 2),
+            _num("atr14", 4),
+            _num("kdj_k", 2),
+            _num("kdj_d", 2),
+            _num("kdj_j", 2),
+            _num("obv", 2),
+            _num("cci20", 2),
+            _num("obos_trend", 2),
+            _num("obos_rsi21", 2),
+            _flag("obos_oversold_sig"),
+            _flag("obos_risk_sig"),
         )
-    return rows
+    ]
 
 
 @router.get("/market/indices")
@@ -811,6 +906,14 @@ def get_major_indices(
 ):
     """Synced timeframe candlesticks for S&P 500 (^GSPC), NASDAQ (^IXIC), and PHLX Semiconductor (^SOX)."""
     loader = request.app.state.data_loader
+    cache_key = (interval, id(loader))
+    now_ts = time.monotonic()
+    if not refresh:
+        with _CHART_CACHE_LOCK:
+            cached = _CHART_INDICES_CACHE.get(cache_key)
+            if cached and (now_ts - cached[0]) < _CHART_CACHE_TTL_SEC:
+                return cached[1]
+
     is_intraday = interval in ("15m", "30m", "1H")
     specs = [
         {"symbol": "^GSPC", "label": "标普 500 (S&P 500)"},
@@ -819,7 +922,9 @@ def get_major_indices(
     ]
     out = []
     for sp in specs:
-        df = loader.load_candles_for_interval(sp["symbol"], interval=interval, force_refresh=refresh)
+        df = loader.load_candles_for_interval(
+            sp["symbol"], interval=interval, force_refresh=refresh, allow_stale=not refresh
+        )
         candles = _df_to_chart_payload(df, is_intraday=is_intraday)
         last = candles[-1] if candles else None
         prev = candles[-2] if len(candles) >= 2 else last
@@ -839,7 +944,10 @@ def get_major_indices(
                 "candles": candles,
             }
         )
-    return {"indices": out}
+    payload = {"indices": out}
+    with _CHART_CACHE_LOCK:
+        _CHART_INDICES_CACHE[cache_key] = (time.monotonic(), payload)
+    return payload
 
 
 @router.get("/market/candles/{symbol}")
@@ -851,9 +959,20 @@ def get_market_candles(
 ):
     sym = symbol.strip().upper()
     loader = request.app.state.data_loader
-    cfg = request.app.state.config_manager.load()
+    cache_key = (sym, interval, id(loader))
+    now_ts = time.monotonic()
+    if not refresh:
+        with _CHART_CACHE_LOCK:
+            cached = _CHART_CANDLES_CACHE.get(cache_key)
+            if cached and (now_ts - cached[0]) < _CHART_CACHE_TTL_SEC:
+                return cached[1]
 
-    df = loader.load_candles_for_interval(sym, interval=interval, force_refresh=refresh)
+    cfg = request.app.state.config_manager.load()
+    allow_stale = not refresh
+
+    df = loader.load_candles_for_interval(
+        sym, interval=interval, force_refresh=refresh, allow_stale=allow_stale
+    )
     is_intraday = interval in ("15m", "30m", "1H")
     candles = _df_to_chart_payload(df, is_intraday=is_intraday)
 
@@ -866,8 +985,12 @@ def get_market_candles(
         asset_type = ref.get("type", asset_type)
         sector = str(ref.get("sector", ""))
     else:
-        daily_df = df if interval == "1D" else loader.load_daily_ohlcv(sym, years=1)
-        meta = loader.load_metadata(sym, asset_type, daily_df)
+        daily_df = (
+            df
+            if interval == "1D"
+            else loader.load_daily_ohlcv(sym, years=1, allow_stale=allow_stale)
+        )
+        meta = loader.load_metadata(sym, asset_type, daily_df, allow_stale=allow_stale)
         name = (ref.get("name") if ref else None) or meta.name or sym
         asset_type = (ref.get("type") if ref else None) or meta.asset_type
         sector = meta.sector or (str(ref.get("sector", "")) if ref else "")
@@ -906,7 +1029,7 @@ def get_market_candles(
         except Exception:
             monthly_trend_overlay = None
 
-    return {
+    payload = {
         "symbol": sym,
         "name": name,
         "asset_type": asset_type,
@@ -919,6 +1042,12 @@ def get_market_candles(
         "candles": candles,
         "monthly_trend_overlay": monthly_trend_overlay,
     }
+    with _CHART_CACHE_LOCK:
+        if len(_CHART_CANDLES_CACHE) >= 64:
+            oldest_key = min(_CHART_CANDLES_CACHE, key=lambda k: _CHART_CANDLES_CACHE[k][0])
+            _CHART_CANDLES_CACHE.pop(oldest_key, None)
+        _CHART_CANDLES_CACHE[cache_key] = (time.monotonic(), payload)
+    return payload
 
 
 @router.get("/market/search")
@@ -998,18 +1127,10 @@ def get_pool_metadata(request: Request):
             sector = str(ref.get("sector", ""))
             real_type = str(ref.get("type", atype))
         else:
-            cached = loader._metadata_cache.get(sym)
-            if cached:
-                meta = cached[1]
-            else:
-                try:
-                    df = loader.load_daily_ohlcv(sym, years=1)
-                    meta = loader.load_metadata(sym, atype, df)  # type: ignore[arg-type]
-                except Exception:
-                    meta = None
-            name = (meta.name if meta and meta.name else sym)
-            sector = (meta.sector if meta else "")
-            real_type = (meta.asset_type if meta else atype)
+            meta = loader.get_cached_metadata_fast(sym)
+            name = meta.name if meta and meta.name else sym
+            sector = meta.sector if meta else ""
+            real_type = meta.asset_type if meta else atype
 
         auto_cat = classify_stock_category(sym, sector=sector, name=name, asset_type=real_type)
         items[sym] = {
