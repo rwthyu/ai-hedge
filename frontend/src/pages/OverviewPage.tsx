@@ -1,5 +1,6 @@
 import React from 'react';
 import { ShieldAlert, Play, TrendingUp, AlertTriangle } from 'lucide-react';
+import { TemperatureGauge } from '../components/TemperatureGauge';
 import {
   ResponsiveContainer,
   AreaChart,
@@ -81,11 +82,10 @@ export const OverviewPage: React.FC<Props> = ({
       <div className="header-bar">
         <div>
           <h1>策略总览与风控指挥台</h1>
-          <div className="metric-label">
-            美股多周期波段（数天至数周）· 历史相似 K 线 + 4 流派并发 Agent + 小时以下择时
-          </div>
-          <div className="metric-label" style={{ marginTop: 3, fontSize: 11.5, color: '#94a3b8' }}>
-            数据更新时间：{formatLocalTime(summary?.details?.data_updated_at || summary?.run_at)} · 最新行情日：
+          <div className="metric-label" style={{ marginTop: 2, fontSize: 11.5, color: '#94a3b8' }}>
+            数据源：{summary?.data_source || '未运行'} · {summary?.details?.timeframe || '15m'} · 模式：
+            {summary?.details?.execution_mode || 'semi_auto'} · 更新时间：
+            {formatLocalTime(summary?.details?.data_updated_at || summary?.run_at)} · 最新行情日：
             {summary?.details?.latest_market_date || '-'}
           </div>
         </div>
@@ -109,60 +109,76 @@ export const OverviewPage: React.FC<Props> = ({
         </div>
       </div>
 
-      <div className="grid grid-4">
-        <div className="card">
-          <div className="metric-label">账户净值 ({risk?.broker || 'local_paper'} · {risk?.broker_mode || 'paper'})</div>
-          <div className="metric-val">${(risk?.equity ?? 100000).toLocaleString()}</div>
-          <div className="metric-label">
-            可用现金 ${(risk?.cash ?? 100000).toLocaleString()} ({((risk?.cash_reserve_pct ?? 1) * 100).toFixed(1)}%)
+      {(() => {
+        const dsTop = watchlist?.dual_sleeve_summary;
+        const equityVal = risk?.equity ?? dsTop?.total_equity ?? 100000;
+        const totPnlUsd = dsTop?.total_pnl_usd ?? (equityVal - 100000);
+        const totPnlPct = dsTop?.total_pnl_pct ?? (totPnlUsd / 100000);
+        const dayPnlPct = risk?.daily_pnl_pct ?? dsTop?.daily_pnl_pct ?? 0;
+        const dayPnlUsd = dsTop?.daily_pnl_usd ?? (1 + dayPnlPct !== 0 ? (equityVal * dayPnlPct) / (1 + dayPnlPct) : 0);
+        const uplUsd = dsTop?.unrealized_pnl_usd ?? 0;
+        const fmtSignedUsd = (v: number) => `${v >= 0 ? '+' : '-'}$${Math.abs(v).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+        const fmtSignedPct = (v: number) => `${v >= 0 ? '+' : ''}${(v * 100).toFixed(2)}%`;
+        return (
+          <div className="grid grid-4">
+            <div className="card">
+              <div className="metric-label">总资产 ({risk?.broker || 'local_paper'} · {risk?.broker_mode || 'paper'})</div>
+              <div className="metric-val">${Number(equityVal).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
+              <div className="metric-label">
+                可用现金 ${(risk?.cash ?? 100000).toLocaleString()} ({((risk?.cash_reserve_pct ?? 1) * 100).toFixed(1)}%)
+              </div>
+              <div className="metric-label" style={{ marginTop: 4 }}>
+                总仓位 <b>{((risk?.total_exposure_pct ?? 0) * 100).toFixed(1)}%</b> / 上限{' '}
+                {((risk?.max_total_exposure_pct ?? 0.7) * 100).toFixed(0)}%
+                {risk?.allow_exceed_exposure_override && (
+                  <span className="badge badge-amber" style={{ marginLeft: 6 }}>特殊突破已开</span>
+                )}
+              </div>
+            </div>
+
+            <div className="card">
+              <div className="metric-label">总盈利 (累计收益)</div>
+              <div className={`metric-val ${totPnlUsd >= 0 ? 'pos' : 'neg'}`} style={{ fontSize: 22 }}>
+                {fmtSignedUsd(totPnlUsd)}
+                <span style={{ fontSize: 15, marginLeft: 6 }}>({fmtSignedPct(totPnlPct)})</span>
+              </div>
+              <div className="metric-label" style={{ marginTop: 4 }}>
+                当前持仓浮盈 {fmtSignedUsd(uplUsd)} · 持仓 {risk?.open_positions_count ?? 0} 只
+              </div>
+            </div>
+
+            <div className="card">
+              <div className="metric-label">当日盈利</div>
+              <div className={`metric-val ${dayPnlPct >= 0 ? 'pos' : 'neg'}`} style={{ fontSize: 22 }}>
+                {fmtSignedUsd(dayPnlUsd)}
+                <span style={{ fontSize: 15, marginLeft: 6 }}>({fmtSignedPct(dayPnlPct)})</span>
+              </div>
+              <div className="metric-label" style={{ marginTop: 4 }}>
+                组合回撤 {((risk?.portfolio_drawdown_pct ?? 0) * 100).toFixed(2)}%
+              </div>
+            </div>
+
+            <div className="card">
+              <div className="metric-label">风控熔断状态</div>
+              <div style={{ marginTop: 8 }}>
+                <span className={`badge ${isHalted ? 'badge-red' : 'badge-green'}`}>
+                  {risk?.circuit_breaker_level || 'normal'}
+                </span>
+              </div>
+              <div className="metric-label" style={{ marginTop: 8 }}>
+                单日 -3% 冻结开仓 · 总回撤 -10% 收紧止损至 1.5×ATR
+              </div>
+            </div>
           </div>
-          <div className="metric-label" style={{ marginTop: 4 }}>
-            总仓位 <b>{((risk?.total_exposure_pct ?? 0) * 100).toFixed(1)}%</b> / 上限{' '}
-            {((risk?.max_total_exposure_pct ?? 0.7) * 100).toFixed(0)}%
-            {risk?.allow_exceed_exposure_override && (
-              <span className="badge badge-amber" style={{ marginLeft: 6 }}>特殊突破已开</span>
-            )}
-          </div>
-        </div>
-        <div className="card">
-          <div className="metric-label">当日盈亏 / 组合最大回撤</div>
-          <div className={`metric-val ${(risk?.daily_pnl_pct ?? 0) >= 0 ? 'pos' : 'neg'}`}>
-            {((risk?.daily_pnl_pct ?? 0) * 100).toFixed(2)}%
-          </div>
-          <div className="metric-label">
-            组合回撤 {((risk?.portfolio_drawdown_pct ?? 0) * 100).toFixed(2)}% · 持仓 {risk?.open_positions_count ?? 0} 只
-          </div>
-        </div>
-        <div className="card">
-          <div className="metric-label">风控熔断状态</div>
-          <div style={{ marginTop: 8 }}>
-            <span className={`badge ${isHalted ? 'badge-red' : 'badge-green'}`}>
-              {risk?.circuit_breaker_level || 'normal'}
-            </span>
-          </div>
-          <div className="metric-label" style={{ marginTop: 8 }}>
-            单日 -3% 冻结开仓 · 总回撤 -10% 收紧止损至 1.5×ATR
-          </div>
-        </div>
-        <div className="card">
-          <div className="metric-label">最近扫描数据源与周期</div>
-          <div className="metric-val" style={{ fontSize: 18 }}>
-            {summary?.data_source || '未运行'} · {summary?.details?.timeframe || '15m'}
-          </div>
-          <div className="metric-label">
-            更新时间：{formatLocalTime(summary?.details?.data_updated_at || summary?.run_at)}
-          </div>
-          <div className="metric-label" style={{ marginTop: 2 }}>
-            最新行情日：{summary?.details?.latest_market_date || '-'} · 模式：{summary?.details?.execution_mode || 'semi_auto'}
-          </div>
-        </div>
-      </div>
+        );
+      })()}
 
       {watchlist?.dual_sleeve_summary && (() => {
         const ds = watchlist.dual_sleeve_summary;
         const st = ds.stock_sleeve || {};
         const etf = ds.etf_sleeve || {};
         const ov = ds.overall_risk || {};
+        const mt = ds.market_temperature;
         const badgeForStatus = (s: string) =>
           s === 'appropriate' ? 'badge-green' : s === 'overweight' || s === 'high' ? 'badge-red' : 'badge-amber';
         const riskBadge =
@@ -308,6 +324,50 @@ export const OverviewPage: React.FC<Props> = ({
                 </div>
               </div>
             </div>
+
+            {mt && (() => {
+              const sentTemp = Number(mt.us_market_temp ?? mt.sentiment_temp ?? 50);
+              const erpTemp = Number(mt.erp_temp ?? 50);
+              const isRateHike = Boolean(mt.rate_hike_trend ?? mt.rate_hike);
+              return (
+                <div
+                  style={{
+                    marginTop: 14,
+                    paddingTop: 12,
+                    borderTop: '1px solid var(--border)',
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    flexWrap: 'wrap',
+                    gap: 16,
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 18, flexWrap: 'wrap' }}>
+                    <TemperatureGauge value={sentTemp} label="趋势情绪温度" compact />
+                    <TemperatureGauge value={erpTemp} label="股债估值温度 (ERP)" compact />
+                  </div>
+                  <div style={{ flex: 1, minWidth: 240, fontSize: 12.5 }}>
+                    <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginBottom: 4 }}>
+                      <b>大盘温度与仓位风险联动</b>
+                      <span className={`badge ${ov.market_risk_level === 'high' ? 'badge-red' : ov.market_risk_level === 'elevated' ? 'badge-amber' : 'badge-green'}`}>
+                        外部大盘敏感风险: {(ov.market_risk_level || 'low').toUpperCase()}
+                      </span>
+                      {isRateHike && <span className="badge badge-amber">利率上行通道</span>}
+                    </div>
+                    <div className="metric-label" style={{ fontSize: 12 }}>
+                      趋势情绪 <b>{sentTemp.toFixed(1)}°C</b> · ERP 估值温度{' '}
+                      <b>{erpTemp.toFixed(1)}°C</b>
+                      {mt.tnx_val != null ? ` · 10Y美债 ${mt.tnx_val}%` : ''}
+                      {mt.status_label ? ` · ${mt.status_label}` : ''}
+                    </div>
+                    <div className="metric-label" style={{ marginTop: 4, fontSize: 12, color: '#93c5fd' }}>
+                      当前仓位风险：净权益暴露 <b>{((ds.net_equity_exposure_pct ?? 0) * 100).toFixed(1)}%</b>（上限{' '}
+                      {((ds.effective_max_exposure_pct ?? 0.7) * 100).toFixed(0)}%），整体评估为 <b>{ov.label}</b>。
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
           </div>
         );
       })()}

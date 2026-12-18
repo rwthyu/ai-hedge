@@ -351,8 +351,37 @@ def get_watchlist(request: Request):
         f"外部大盘风险：{mkt_risk_level.upper()}，账户整体{ov_label}。"
     )
 
+    cached_temp = db.load_kv("latest_etf_market_temp")
+    if not cached_temp:
+        loader = getattr(request.app.state, "data_loader", None)
+        if loader is not None:
+            try:
+                hist_yrs = 2 if loader.mode == "synthetic" else int(
+                    getattr(cfg.portfolio_allocation, "market_temp_history_years", 10) or 10
+                )
+                cached_temp = _compute_live_etf_market_temp(loader, history_years=hist_yrs)
+                db.save_kv("latest_etf_market_temp", cached_temp)
+            except Exception:
+                cached_temp = latest_scan.get("market_temperature")
+        else:
+            cached_temp = latest_scan.get("market_temperature")
+
+    acct_kv = db.load_kv("paper_account") or {}
+    initial_cap = float(acct_kv.get("initial_capital") or 100_000.0)
+    total_pnl_usd = round(equity - initial_cap, 2)
+    total_pnl_pct = round(total_pnl_usd / initial_cap, 4) if initial_cap > 0 else 0.0
+    daily_pct = float(risk.daily_pnl_pct or 0.0)
+    daily_pnl_usd = round(equity * daily_pct / (1.0 + daily_pct), 2) if (1.0 + daily_pct) > 1e-6 else 0.0
+    unrealized_pnl_usd = round(sum(float(p.unrealized_pnl or 0.0) for p in positions), 2)
+
     dual_sleeve_summary = {
         "total_equity": round(equity, 2),
+        "initial_capital": round(initial_cap, 2),
+        "total_pnl_usd": total_pnl_usd,
+        "total_pnl_pct": total_pnl_pct,
+        "daily_pnl_usd": daily_pnl_usd,
+        "daily_pnl_pct": round(daily_pct, 5),
+        "unrealized_pnl_usd": unrealized_pnl_usd,
         "total_invested": round(total_holdings_value, 2),
         "available_cash": round(float(risk.cash or 0.0), 2),
         "cash_reserve_pct": round(float(risk.cash_reserve_pct or 0.0), 4),
@@ -360,6 +389,7 @@ def get_watchlist(request: Request):
         "net_equity_exposure_pct": net_eq_exp,
         "effective_max_exposure_pct": max_exp,
         "macro_regime": macro_regime,
+        "market_temperature": cached_temp,
         "stock_sleeve": {
             "market_value": round(stock_value, 2),
             "cap_usd": round(stock_cap, 2),
@@ -631,6 +661,7 @@ def get_etf_sleeve_status(request: Request, force_refresh: bool = Query(False)):
         force_refresh=force_refresh,
         history_years=history_years,
     )
+    request.app.state.db.save_kv("latest_etf_market_temp", market_temp)
     stock_risk = broker.get_risk_status(cfg.risk_execution)
     stock_invested = sum(p.qty * p.current_price for p in broker.list_positions())
 

@@ -824,9 +824,9 @@ def summarize_thermometer_context(temp_data: dict[str, Any] | None) -> dict[str,
             "temp_label": "温度计中性 (50°C)",
             "replacement_spread_threshold": 15.0,
         }
-    sent = float(temp_data.get("sentiment_temp", 50.0))
+    sent = float(temp_data.get("us_market_temp", temp_data.get("sentiment_temp", 50.0)))
     erp_t = float(temp_data.get("erp_temp", 50.0))
-    rate_hike = bool(temp_data.get("rate_hike", False))
+    rate_hike = bool(temp_data.get("rate_hike_trend", temp_data.get("rate_hike", False)))
 
     if sent >= 72.0 and erp_t >= 65.0:
         zone, label, spread = "overheated_expensive", f"过热偏贵 ({sent:.0f}°C / ERP {erp_t:.0f}°C)", 20.0
