@@ -815,6 +815,15 @@ def test_three_track_b1_bb_breakout_and_o1_obos_oversold_entries():
     assert o1["signal_group"] == "buy_obos_oversold"
     assert o1["entry_tier"] == "obos_oversold_bounce"
 
+    from app.schemas.models import ChampionTracksConfig, StrategyConfigModel
+
+    custom_cfg = StrategyConfigModel(
+        champion_tracks=ChampionTracksConfig(enabled_tracks=["B1"], enforce_macro_track_gating=False)
+    )
+    assert custom_cfg.champion_tracks.enabled_tracks == ["B1"]
+    assert custom_cfg.champion_tracks.enforce_macro_track_gating is False
+
+
 
 
 

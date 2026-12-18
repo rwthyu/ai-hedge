@@ -1,6 +1,6 @@
 export interface RuleCondition {
   left: string;
-  op: '>' | '<' | '>=' | '<=' | '==' | 'between';
+  op: '>' | '<' | '>=' | '<=' | '==' | 'between' | 'cross_above' | 'cross_below';
   right: string | number | number[];
 }
 
@@ -10,7 +10,7 @@ export interface DynamicRuleDefinition {
   enabled: boolean;
   stage: 'screening' | 'position_management';
   conditions: RuleCondition[];
-  action: 'extend_hold' | 'evaluate_pullback_probability' | 'boost_score' | 'block_entry';
+  action: 'extend_hold' | 'evaluate_pullback_probability' | 'boost_score' | 'block_entry' | 'exit_position';
 }
 
 export interface StrategyConfig {
@@ -101,6 +101,10 @@ export interface StrategyConfig {
       min_historical_samples: number;
     };
     rules: DynamicRuleDefinition[];
+  };
+  champion_tracks?: {
+    enabled_tracks: ('Base' | 'B1' | 'O1')[];
+    enforce_macro_track_gating: boolean;
   };
 }
 

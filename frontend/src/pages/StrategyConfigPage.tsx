@@ -24,9 +24,9 @@ export const StrategyConfigPage: React.FC<Props> = ({
   const [newEtf, setNewEtf] = useState('');
   const [newRuleName, setNewRuleName] = useState('');
   const [newRuleLeft, setNewRuleLeft] = useState('ma20');
-  const [newRuleOp, setNewRuleOp] = useState<'>' | '<' | '>=' | '<='>('>');
-  const [newRuleRight, setNewRuleRight] = useState('ma60');
-  const [newRuleAction, setNewRuleAction] = useState<'extend_hold' | 'evaluate_pullback_probability'>('extend_hold');
+  const [newRuleOp, setNewRuleOp] = useState<'>' | '<' | '>=' | '<=' | 'cross_above' | 'cross_below'>('cross_above');
+  const [newRuleRight, setNewRuleRight] = useState('ma50');
+  const [newRuleAction, setNewRuleAction] = useState<'extend_hold' | 'evaluate_pullback_probability' | 'exit_position'>('extend_hold');
 
   React.useEffect(() => {
     if (config) setDraft(config);
@@ -39,6 +39,50 @@ export const StrategyConfigPage: React.FC<Props> = ({
     draft.agent_council.weights.value_fundamental +
     draft.agent_council.weights.event_catalyst +
     draft.agent_council.weights.risk_contrarian;
+
+  const trackCfg = draft.champion_tracks ?? {
+    enabled_tracks: ['Base', 'B1', 'O1'] as ('Base' | 'B1' | 'O1')[],
+    enforce_macro_track_gating: true,
+  };
+
+  const toggleTrack = (trk: 'Base' | 'B1' | 'O1') => {
+    const cur = trackCfg.enabled_tracks;
+    const next = cur.includes(trk) ? cur.filter((t) => t !== trk) : [...cur, trk];
+    if (next.length === 0) return; // keep at least 1 track selected
+    setDraft({
+      ...draft,
+      champion_tracks: { ...trackCfg, enabled_tracks: next },
+    });
+  };
+
+  const setPresetTracks = (tracks: ('Base' | 'B1' | 'O1')[]) => {
+    setDraft({
+      ...draft,
+      champion_tracks: { ...trackCfg, enabled_tracks: tracks },
+    });
+  };
+
+  const addQuickCrossRule = (
+    name: string,
+    op: 'cross_above' | 'cross_below',
+    action: 'extend_hold' | 'exit_position',
+  ) => {
+    const rule: DynamicRuleDefinition = {
+      id: `ma20_${op}_ma50_${Date.now()}`,
+      name,
+      enabled: true,
+      stage: 'position_management',
+      conditions: [{ left: 'ma20', op, right: 'ma50' }],
+      action,
+    };
+    setDraft({
+      ...draft,
+      dynamic_rules: {
+        ...draft.dynamic_rules,
+        rules: [...draft.dynamic_rules.rules, rule],
+      },
+    });
+  };
 
   const addSymbol = (bucket: 'stocks' | 'etfs', raw: string) => {
     const sym = raw.trim().toUpperCase();
@@ -215,6 +259,83 @@ export const StrategyConfigPage: React.FC<Props> = ({
               <option value="false">仅个股</option>
             </select>
           </div>
+        </div>
+      </div>
+
+      {/* Three-Track Champion Entry Selector (Single / Multi-Select on top of L0-L2) */}
+      <div className="card" style={{ borderColor: 'rgba(16,185,129,0.4)' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, marginBottom: 10 }}>
+          <div>
+            <h2 style={{ margin: '0 0 4px' }}>三轨冠军买点组合开关（在 L0–L2 基础上自由单选 / 组合过滤）</h2>
+            <div className="metric-label">
+              可单独勾选 Base、B1 或 O1 过滤特定买点组合；点击「保存配置」后立即作用于候选股三轨全扫
+            </div>
+          </div>
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            <button className="btn" style={{ padding: '4px 9px', fontSize: 11.5 }} onClick={() => setPresetTracks(['Base'])}>
+              仅 Base
+            </button>
+            <button className="btn" style={{ padding: '4px 9px', fontSize: 11.5 }} onClick={() => setPresetTracks(['B1'])}>
+              仅 B1
+            </button>
+            <button className="btn" style={{ padding: '4px 9px', fontSize: 11.5 }} onClick={() => setPresetTracks(['O1'])}>
+              仅 O1
+            </button>
+            <button className="btn" style={{ padding: '4px 9px', fontSize: 11.5 }} onClick={() => setPresetTracks(['B1', 'O1'])}>
+              B1 + O1
+            </button>
+            <button className="btn btn-success" style={{ padding: '4px 9px', fontSize: 11.5 }} onClick={() => setPresetTracks(['Base', 'B1', 'O1'])}>
+              三轨全开
+            </button>
+          </div>
+        </div>
+
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 14, alignItems: 'center', marginBottom: 10 }}>
+          {(
+            [
+              { id: 'Base', label: 'Base 轨 · MA20/50 金叉 & 过热回踩' },
+              { id: 'B1', label: 'B1 轨 · 布林收口放量突破 20 日新高' },
+              { id: 'O1', label: 'O1 轨 · OBOS 上穿 20 超卖反弹黄金坑' },
+            ] as const
+          ).map((item) => {
+            const active = trackCfg.enabled_tracks.includes(item.id);
+            return (
+              <label
+                key={item.id}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  padding: '6px 10px',
+                  borderRadius: 8,
+                  cursor: 'pointer',
+                  fontSize: 12.5,
+                  background: active ? 'rgba(16,185,129,0.16)' : 'var(--bg-elevated)',
+                  border: `1px solid ${active ? '#10b981' : 'var(--border)'}`,
+                }}
+              >
+                <input type="checkbox" checked={active} onChange={() => toggleTrack(item.id)} />
+                <b>{item.id}</b>
+                <span className="metric-label" style={{ fontSize: 11.5 }}>{item.label.split(' · ')[1]}</span>
+              </label>
+            );
+          })}
+        </div>
+
+        <div className="field" style={{ maxWidth: 460 }}>
+          <label>宏观 3 档门禁联动（Bull 全开 / Neutral 仅 B1+O1 / Bear 仅 O1）</label>
+          <select
+            value={String(trackCfg.enforce_macro_track_gating)}
+            onChange={(e) =>
+              setDraft({
+                ...draft,
+                champion_tracks: { ...trackCfg, enforce_macro_track_gating: e.target.value === 'true' },
+              })
+            }
+          >
+            <option value="true">开启（推荐：自动屏蔽熊市/震荡负期望轨道）</option>
+            <option value="false">关闭（严格按上方单选/多选组合在 L0–L2 基础上过滤）</option>
+          </select>
         </div>
       </div>
 
@@ -611,7 +732,25 @@ export const StrategyConfigPage: React.FC<Props> = ({
 
       {/* 5. Dynamic Rule Builder & Python Plugins */}
       <div className="card">
-        <h2>5. 动态策略规则搭积木 (Declarative Rules + Python 插件)</h2>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
+          <h2 style={{ margin: 0 }}>5. 动态策略规则搭积木 (支持 MA20/MA50/MA200 上穿与下穿)</h2>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <button
+              className="btn"
+              style={{ padding: '4px 10px', fontSize: 11.5 }}
+              onClick={() => addQuickCrossRule('MA20 上穿 MA50 金叉继续持有', 'cross_above', 'extend_hold')}
+            >
+              + MA20 上穿 MA50 (延长持股)
+            </button>
+            <button
+              className="btn"
+              style={{ padding: '4px 10px', fontSize: 11.5 }}
+              onClick={() => addQuickCrossRule('MA20 下穿 MA50 死叉离场', 'cross_below', 'exit_position')}
+            >
+              + MA20 下穿 MA50 (触发离场)
+            </button>
+          </div>
+        </div>
         <div className="table-wrap" style={{ marginBottom: 14 }}>
           <table>
             <thead>
@@ -680,10 +819,13 @@ export const StrategyConfigPage: React.FC<Props> = ({
             <label>指标原语</label>
             <select value={newRuleLeft} onChange={(e) => setNewRuleLeft(e.target.value)}>
               <option value="ma20">ma20</option>
+              <option value="ma50">ma50</option>
+              <option value="ma200">ma200</option>
               <option value="ma60">ma60</option>
               <option value="close">close</option>
               <option value="ema20">ema20</option>
               <option value="ema50">ema50</option>
+              <option value="ema200">ema200</option>
               <option value="rsi14">rsi14</option>
               <option value="adx14">adx14</option>
               <option value="dist_to_ma20_pct">dist_to_ma20_pct</option>
@@ -692,6 +834,8 @@ export const StrategyConfigPage: React.FC<Props> = ({
           <div className="field">
             <label>运算符</label>
             <select value={newRuleOp} onChange={(e) => setNewRuleOp(e.target.value as any)}>
+              <option value="cross_above">上穿 (cross_above)</option>
+              <option value="cross_below">下穿 (cross_below)</option>
               <option value=">">&gt;</option>
               <option value=">=">&gt;=</option>
               <option value="<">&lt;</option>
@@ -700,12 +844,25 @@ export const StrategyConfigPage: React.FC<Props> = ({
           </div>
           <div className="field">
             <label>右侧指标或数值</label>
-            <input value={newRuleRight} onChange={(e) => setNewRuleRight(e.target.value)} />
+            <input
+              list="rule-right-opts"
+              value={newRuleRight}
+              onChange={(e) => setNewRuleRight(e.target.value)}
+            />
+            <datalist id="rule-right-opts">
+              <option value="ma50" />
+              <option value="ma200" />
+              <option value="ma20" />
+              <option value="ma60" />
+              <option value="ema50" />
+              <option value="ema200" />
+            </datalist>
           </div>
           <div className="field">
             <label>动作</label>
             <select value={newRuleAction} onChange={(e) => setNewRuleAction(e.target.value as any)}>
               <option value="extend_hold">extend_hold (豁免时间止损)</option>
+              <option value="exit_position">exit_position (触发离场/平仓)</option>
               <option value="evaluate_pullback_probability">evaluate_pullback_probability (回踩概率评估)</option>
             </select>
           </div>

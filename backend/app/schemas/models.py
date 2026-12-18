@@ -127,7 +127,7 @@ class RiskExecutionConfig(BaseModel):
 
 class RuleCondition(BaseModel):
     left: str
-    op: Literal[">", "<", ">=", "<=", "==", "between"]
+    op: Literal[">", "<", ">=", "<=", "==", "between", "cross_above", "cross_below"]
     right: Union[str, float, int, list[float]]
 
 
@@ -137,7 +137,7 @@ class DynamicRuleDefinition(BaseModel):
     enabled: bool = True
     stage: Literal["screening", "position_management"] = "position_management"
     conditions: list[RuleCondition] = Field(default_factory=list)
-    action: Literal["extend_hold", "evaluate_pullback_probability", "boost_score", "block_entry"]
+    action: Literal["extend_hold", "evaluate_pullback_probability", "boost_score", "block_entry", "exit_position"]
 
 
 class PyramidingConfig(BaseModel):
@@ -191,6 +191,13 @@ class PortfolioAllocationConfig(BaseModel):
     )
 
 
+class ChampionTracksConfig(BaseModel):
+    enabled_tracks: list[Literal["Base", "B1", "O1"]] = Field(
+        default_factory=lambda: ["Base", "B1", "O1"]
+    )
+    enforce_macro_track_gating: bool = True
+
+
 class StrategyConfigModel(BaseModel):
     universe: UniverseConfig = Field(default_factory=UniverseConfig)
     liquidity_filters: LiquidityFiltersConfig = Field(default_factory=LiquidityFiltersConfig)
@@ -201,6 +208,7 @@ class StrategyConfigModel(BaseModel):
     risk_execution: RiskExecutionConfig = Field(default_factory=RiskExecutionConfig)
     dynamic_rules: DynamicRulesConfig = Field(default_factory=DynamicRulesConfig)
     portfolio_allocation: PortfolioAllocationConfig = Field(default_factory=PortfolioAllocationConfig)
+    champion_tracks: ChampionTracksConfig = Field(default_factory=ChampionTracksConfig)
 
 
 # ---------------------------------------------------------------------------
@@ -260,7 +268,13 @@ class TechnicalSnapshot(BaseModel):
     as_of: str
     close: float
     ma20: float
+    ma50: float = 0.0
     ma60: float
+    ma200: float = 0.0
+    prev_close: float = 0.0
+    prev_ma20: float = 0.0
+    prev_ma50: float = 0.0
+    prev_ma200: float = 0.0
     ema20: float
     ema50: float
     ema200: float

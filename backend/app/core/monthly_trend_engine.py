@@ -936,7 +936,10 @@ async def scan_sp500_ndx100_monthly_trend(
 
     macro = classify_macro_regime(spy_last, spy_ma50, spy_ma200)
     macro_regime = str(macro["regime"])
-    allowed_tracks = list(macro["allowed_tracks"])
+    tracks_cfg = getattr(cfg, "champion_tracks", None)
+    user_tracks = list(tracks_cfg.enabled_tracks) if tracks_cfg else ["Base", "B1", "O1"]
+    enforce_gating = bool(tracks_cfg.enforce_macro_track_gating) if tracks_cfg else True
+    allowed_tracks = [t for t in user_tracks if t in macro["allowed_tracks"]] if enforce_gating else user_tracks
     m4_blocked_by_bear_market = bool((not macro["allow_m4"]) and allow_m4)
     effective_allow_m4 = bool(allow_m4 and macro["allow_m4"])
     regime_scale = float(macro["regime_scale"])
@@ -1309,6 +1312,8 @@ async def scan_sp500_ndx100_monthly_trend(
         "m4_blocked_by_bear_market": m4_blocked_by_bear_market,
         "macro_regime": macro_regime,
         "allowed_tracks": allowed_tracks,
+        "configured_tracks": user_tracks,
+        "enforce_macro_track_gating": enforce_gating,
         "regime_scale": regime_scale,
         "effective_max_exposure_pct": effective_max_exposure_pct,
         "market_risk": market_risk,

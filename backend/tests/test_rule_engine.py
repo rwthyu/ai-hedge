@@ -132,3 +132,41 @@ def test_pyramiding_guardrails_and_plugin_discovery():
     res = evaluate_position_rules("NVDA", df, snap, rules_cfg, position=low_r_pos)
     assert res.pullback_report is not None
     assert res.pyramiding_eligible is False
+
+
+def test_ma20_cross_above_and_cross_below_ma50_rules():
+    from app.core.rule_engine import evaluate_rule_list
+
+    df = generate_synthetic_daily_ohlcv("AAPL", bars=250)
+    base_snap = build_technical_snapshot("AAPL", df, IndicatorFiltersConfig())
+    assert base_snap.ma50 > 0 and base_snap.ma200 > 0
+
+    rule_up = DynamicRuleDefinition(
+        id="ma20_up_ma50",
+        name="MA20 上穿 MA50",
+        enabled=True,
+        stage="position_management",
+        conditions=[RuleCondition(left="ma20", op="cross_above", right="ma50")],
+        action="extend_hold",
+    )
+    rule_dn = DynamicRuleDefinition(
+        id="ma20_dn_ma50",
+        name="MA20 下穿 MA50",
+        enabled=True,
+        stage="position_management",
+        conditions=[RuleCondition(left="ma20", op="cross_below", right="ma50")],
+        action="exit_position",
+    )
+
+    cross_up_snap = base_snap.model_copy(
+        update={"prev_ma20": 99.0, "prev_ma50": 100.0, "ma20": 101.0, "ma50": 100.0}
+    )
+    matched_up = evaluate_rule_list([rule_up, rule_dn], cross_up_snap)
+    assert [r.id for r in matched_up] == ["ma20_up_ma50"]
+
+    cross_dn_snap = base_snap.model_copy(
+        update={"prev_ma20": 101.0, "prev_ma50": 100.0, "ma20": 99.0, "ma50": 100.0}
+    )
+    matched_dn = evaluate_rule_list([rule_up, rule_dn], cross_dn_snap)
+    assert [r.id for r in matched_dn] == ["ma20_dn_ma50"]
+

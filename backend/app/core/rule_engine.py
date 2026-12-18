@@ -44,6 +44,26 @@ def evaluate_condition(cond: RuleCondition, metrics: dict[str, float]) -> bool:
             return False
         return float(cond.right[0]) <= lhs <= float(cond.right[1])
 
+    if cond.op in ("cross_above", "cross_below"):
+        prev_left = metrics.get(f"prev_{cond.left}")
+        if prev_left is None:
+            return False
+        if isinstance(cond.right, str):
+            if cond.right not in metrics:
+                return False
+            rhs = float(metrics[cond.right])
+            prev_right = metrics.get(f"prev_{cond.right}")
+            if prev_right is None:
+                return False
+        elif isinstance(cond.right, (int, float)):
+            rhs = float(cond.right)
+            prev_right = rhs
+        else:
+            return False
+        if cond.op == "cross_above":
+            return float(prev_left) <= float(prev_right) and lhs > rhs
+        return float(prev_left) >= float(prev_right) and lhs < rhs
+
     if isinstance(cond.right, str):
         if cond.right not in metrics:
             return False

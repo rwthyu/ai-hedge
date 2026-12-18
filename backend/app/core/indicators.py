@@ -26,6 +26,7 @@ def compute_indicators_df(
     out["ma50"] = close.rolling(50, min_periods=1).mean()
     out["ma60"] = close.rolling(60, min_periods=1).mean()
     out["ma120"] = close.rolling(120, min_periods=1).mean()
+    out["ma200"] = close.rolling(200, min_periods=1).mean()
     out["ema20"] = close.ewm(span=ema_fast, adjust=False).mean()
     out["ema50"] = close.ewm(span=ema_slow, adjust=False).mean()
     out["ema200"] = close.ewm(span=200, adjust=False).mean()
@@ -173,6 +174,7 @@ def build_technical_snapshot(
         atr_period=atr_period,
     )
     row = ind.iloc[-1]
+    prev_row = ind.iloc[-2] if len(ind) >= 2 else row
     as_of = str(ind.index[-1])[:10]
 
     close = float(row["close"])
@@ -197,7 +199,13 @@ def build_technical_snapshot(
         as_of=as_of,
         close=round(close, 4),
         ma20=round(float(row["ma20"]), 4),
+        ma50=round(float(row["ma50"]), 4),
         ma60=round(float(row["ma60"]), 4),
+        ma200=round(float(row["ma200"]), 4),
+        prev_close=round(float(prev_row["close"]), 4),
+        prev_ma20=round(float(prev_row["ma20"]), 4),
+        prev_ma50=round(float(prev_row["ma50"]), 4),
+        prev_ma200=round(float(prev_row["ma200"]), 4),
         ema20=round(float(row["ema20"]), 4),
         ema50=round(ema50, 4),
         ema200=round(float(row["ema200"]), 4),
