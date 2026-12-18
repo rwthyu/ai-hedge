@@ -27,7 +27,7 @@ cd backend
 ```
 
 ## 连接 Alpaca Paper Trading 
-维护key到ai-hedge\.env
+维护key到根目录 .env 文件
 ```powershell
 ALPACA_API_KEY=你的Paper_API_Key
 ALPACA_SECRET_KEY=你的Paper_Secret_Key
