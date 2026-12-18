@@ -545,6 +545,21 @@ export const CandidatePoolPage: React.FC<Props> = ({
                         相似{m.winrate_guidance.grade} ({m.winrate_guidance.score})
                       </span>
                     )}
+                    {m.volume_price_health && (
+                      <span
+                        className={`badge ${
+                          m.volume_price_health.score >= 7.5
+                            ? 'badge-green'
+                            : m.volume_price_health.score <= 3.5
+                              ? 'badge-red'
+                              : 'badge-blue'
+                        }`}
+                        style={{ fontSize: 10 }}
+                        title={`量比 ${m.volume_price_health.vol_ratio_20d}x · 涨跌量比 ${m.volume_price_health.up_down_vol_ratio}`}
+                      >
+                        {m.volume_price_health.label} ({m.volume_price_health.score}/10)
+                      </span>
+                    )}
                   </div>
                   {mode === 'watch' && (
                     <div className="metric-label" style={{ fontSize: 11, marginTop: 3, color: '#fbbf24' }}>

@@ -988,6 +988,38 @@ def test_anti_runaway_four_hard_gates(tmp_path):
     assert broker.get_risk_status(risk_cfg).manual_halt is True
 
 
+def test_volume_price_health_scoring():
+    import numpy as np
+    import pandas as pd
+    from app.core.monthly_trend_engine import compute_candidate_opportunity_score, compute_volume_price_health
+
+    idx = pd.date_range("2025-01-01", periods=40, freq="B")
+    # Healthy: steady uptrend with high volume on up days, low-volume pullback on last bar
+    c = np.linspace(100.0, 120.0, 40)
+    o = c - 0.6
+    v = np.full(40, 2_000_000.0)
+    v[-1] = 1_200_000.0  # low-volume dry-up pullback
+    df_healthy = pd.DataFrame({"open": o, "high": c + 0.5, "low": o - 0.5, "close": c, "volume": v}, index=idx)
+    vp_h = compute_volume_price_health(df_healthy, signal_group="buy_delayed_pullback")
+    assert vp_h["score"] >= 7.5
+    assert vp_h["label"] == "量价健康"
+
+    # Weak: O1 bounce on tiny volume + down-bar heavy volume
+    c_w = np.linspace(120.0, 100.0, 40)
+    o_w = c_w + 0.6
+    v_w = np.full(40, 2_000_000.0)
+    v_w[-1] = 1_000_000.0  # weak low-volume bounce (<0.75x)
+    df_weak = pd.DataFrame({"open": o_w, "high": o_w + 0.5, "low": c_w - 0.5, "close": c_w, "volume": v_w}, index=idx)
+    vp_w = compute_volume_price_health(df_weak, signal_group="buy_obos_oversold")
+    assert vp_w["score"] < vp_h["score"]
+
+    cand = {"agent_composite_score": 1.8, "rs_6m_pct": 0.2, "stop_pct": 0.04, "stock_risk": {"level": "low"}}
+    s_h = compute_candidate_opportunity_score(cand, {"score": 70.0}, None, None, volume_price=vp_h)
+    s_w = compute_candidate_opportunity_score(cand, {"score": 70.0}, None, None, volume_price=vp_w)
+    assert s_h["score"] > s_w["score"]
+    assert s_h["breakdown"]["volume_price_pts"] == vp_h["score"]
+
+
 
 
 
