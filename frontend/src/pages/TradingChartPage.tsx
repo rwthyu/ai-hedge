@@ -653,6 +653,7 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
       timeScale: {
         borderColor: '#253047',
         timeVisible: isIntraday,
+        rightOffset: 10,
       },
     });
 
@@ -737,6 +738,7 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
           color: cfg.color,
           lineWidth: cfg.width || 1,
           title: cfg.key,
+          priceLineVisible: false,
         });
         s.setData(
           candles
@@ -750,7 +752,12 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
     if (activeOverlays.includes('MONTHLY_TREND') && mtOverlay?.enabled) {
       try {
         if (!activeOverlays.includes('MA20')) {
-          const m20 = mainChart.addSeries(LineSeries, { color: 'rgba(245, 158, 11, 0.7)', lineWidth: 1, title: 'MA20' });
+          const m20 = mainChart.addSeries(LineSeries, {
+            color: 'rgba(245, 158, 11, 0.7)',
+            lineWidth: 1,
+            title: 'MA20',
+            priceLineVisible: false,
+          });
           m20.setData(
             candles
               .filter((c: any) => typeof c.ma20 === 'number' && Number.isFinite(c.ma20))
@@ -758,7 +765,12 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
           );
         }
         if (!activeOverlays.includes('MA50')) {
-          const m50 = mainChart.addSeries(LineSeries, { color: 'rgba(56, 189, 248, 0.7)', lineWidth: 1, title: 'MA50' });
+          const m50 = mainChart.addSeries(LineSeries, {
+            color: 'rgba(56, 189, 248, 0.7)',
+            lineWidth: 1,
+            title: 'MA50',
+            priceLineVisible: false,
+          });
           m50.setData(
             candles
               .filter((c: any) => typeof c.ma50 === 'number' && Number.isFinite(c.ma50))
@@ -1127,7 +1139,7 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
       preserved ||
       ({
         from: Math.max(0, candles.length - 140),
-        to: candles.length + 4,
+        to: candles.length + 10,
       } as unknown as LogicalRange);
     activeCharts.forEach(({ chart }) => {
       try {

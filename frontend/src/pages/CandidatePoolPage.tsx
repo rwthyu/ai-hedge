@@ -237,6 +237,29 @@ export const CandidatePoolPage: React.FC<Props> = ({
     }
   };
 
+  const handleConfirmReplaceClose = async (sellSym: string, buySym?: string) => {
+    const confirmed = window.confirm(
+      buySym
+        ? `确认人工剔除弱势持仓 ${sellSym}（市价平仓）？平仓后可点击「送入执行队列」买入 ${buySym}。`
+        : `确认人工剔除弱势持仓 ${sellSym}（市价平仓）？`,
+    );
+    if (!confirmed) return;
+    setMtLoading(true);
+    try {
+      await api.closePosition(sellSym);
+      await onSignalEnqueued?.();
+      setMsg(
+        buySym
+          ? `已人工确认平仓剔除 ${sellSym}，请按需将高性价比候选 ${buySym} 送入执行队列。`
+          : `已人工确认平仓剔除 ${sellSym}。`,
+      );
+    } catch (e: any) {
+      setMsg(`平仓剔除 ${sellSym} 失败：${e.message}`);
+    } finally {
+      setMtLoading(false);
+    }
+  };
+
   const runScreen = async () => {
     setScreening(true);
     setMsg(null);
@@ -457,13 +480,28 @@ export const CandidatePoolPage: React.FC<Props> = ({
                   )}
                 </td>
                 <td>
-                  <span className={`badge ${m.agent_gate_passed ? 'badge-green' : 'badge-amber'}`}>
-                    {m.agent_gate_passed
-                      ? `通过 (${m.agent_composite_score ?? 0})`
-                      : m.agent_veto_reason
-                        ? '风控否决'
-                        : `观望 (${m.agent_composite_score ?? '-'})`}
-                  </span>
+                  <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', alignItems: 'center' }}>
+                    <span className={`badge ${m.agent_gate_passed ? 'badge-green' : 'badge-amber'}`}>
+                      {m.agent_gate_passed
+                        ? `通过 (${m.agent_composite_score ?? 0})`
+                        : m.agent_veto_reason
+                          ? '风控否决'
+                          : `观望 (${m.agent_composite_score ?? '-'})`}
+                    </span>
+                    {m.opportunity_score != null && (
+                      <span
+                        className={`badge ${m.is_top_pick ? 'badge-green' : 'badge-blue'}`}
+                        title="优中选优综合分（4流派+相似胜率+RS+风险温度计）"
+                      >
+                        {m.is_top_pick ? `Top#${m.selection_rank} ` : ''}综合 {m.opportunity_score}
+                      </span>
+                    )}
+                    {m.winrate_guidance && (
+                      <span className="badge badge-blue" style={{ fontSize: 10 }}>
+                        相似{m.winrate_guidance.grade} ({m.winrate_guidance.score})
+                      </span>
+                    )}
+                  </div>
                   {mode === 'watch' && (
                     <div className="metric-label" style={{ fontSize: 11, marginTop: 3, color: '#fbbf24' }}>
                       目标回踩区: {m.pullback_buy_zone}
@@ -472,6 +510,9 @@ export const CandidatePoolPage: React.FC<Props> = ({
                   {mode === 'buy' && m.suggested_shares > 0 && (
                     <div className="metric-label" style={{ fontSize: 11, marginTop: 3 }}>
                       建议: {m.suggested_shares} 股 (${m.suggested_position_usd?.toLocaleString()})
+                      {m.winrate_guidance?.position_scale != null && m.winrate_guidance.position_scale < 1 && (
+                        <> · 胜率缩放 {m.winrate_guidance.position_scale}x</>
+                      )}
                     </div>
                   )}
                 </td>
@@ -663,6 +704,16 @@ export const CandidatePoolPage: React.FC<Props> = ({
                     <span className="badge badge-blue">
                       启用买点轨: {allowedTracks.join(' + ')}
                     </span>
+                    {mtScan.market_temperature?.temp_label && (
+                      <span className="badge badge-blue">
+                        ETF温度计: {mtScan.market_temperature.temp_label}
+                      </span>
+                    )}
+                    {mtScan.slot_budget && (
+                      <span className="badge badge-blue">
+                        持仓名额: {mtScan.slot_budget.open_positions_count} / {mtScan.slot_budget.max_positions}
+                      </span>
+                    )}
                     <span
                       className={`badge ${
                         mtScan.market_risk.level === 'low'
@@ -714,6 +765,99 @@ export const CandidatePoolPage: React.FC<Props> = ({
               </div>
             )}
           </div>
+
+          {mtScan && ((mtScan.holdings_health || []).length > 0 || (mtScan.replacement_suggestions || []).length > 0) && (
+            <div className="card" style={{ borderColor: (mtScan.replacement_suggestions || []).length > 0 ? 'rgba(245,158,11,0.4)' : undefined }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8, flexWrap: 'wrap', gap: 8 }}>
+                <div>
+                  <h3 style={{ margin: 0 }}>当前持仓性价比评估与优胜劣汰建议（人工确认）</h3>
+                  <div className="metric-label">
+                    结合趋势、20日超额、个股/行业风险与 ETF 温度计动态评估持仓强弱；所有剔除与替换均需人工确认执行
+                  </div>
+                </div>
+                {mtScan.slot_budget && (
+                  <span className="badge badge-blue">
+                    剩余可开仓位: {mtScan.slot_budget.remaining_slots} 席
+                  </span>
+                )}
+              </div>
+
+              {(mtScan.replacement_suggestions || []).length > 0 && (
+                <div style={{ display: 'grid', gap: 8, marginBottom: 12 }}>
+                  {mtScan.replacement_suggestions.map((rep: any) => (
+                    <div
+                      key={`${rep.sell_symbol}-${rep.buy_symbol}`}
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        flexWrap: 'wrap',
+                        gap: 10,
+                        padding: '10px 12px',
+                        borderRadius: 8,
+                        background: 'rgba(245,158,11,0.08)',
+                        border: '1px solid rgba(245,158,11,0.28)',
+                      }}
+                    >
+                      <div style={{ fontSize: 12.5 }}>
+                        <div>
+                          <span className="badge badge-red">弱势剔除: {rep.sell_symbol} ({rep.sell_health_score}分)</span>
+                          <span style={{ margin: '0 8px' }}>→</span>
+                          <span className="badge badge-green">高性价比替换: {rep.buy_symbol} ({rep.buy_opportunity_score}分 · 领先 +{rep.score_spread}分)</span>
+                        </div>
+                        <div className="metric-label" style={{ marginTop: 4 }}>
+                          剔除原因: {(rep.sell_reasons || []).join(' · ') || '性价比偏弱'} | {rep.thermometer_note}
+                        </div>
+                      </div>
+                      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                        <button
+                          className="btn btn-danger"
+                          style={{ padding: '5px 10px', fontSize: 11.5 }}
+                          disabled={mtLoading}
+                          onClick={() => handleConfirmReplaceClose(rep.sell_symbol, rep.buy_symbol)}
+                        >
+                          确认剔除 {rep.sell_symbol}
+                        </button>
+                        <button
+                          className="btn btn-primary"
+                          style={{ padding: '5px 10px', fontSize: 11.5 }}
+                          disabled={mtLoading}
+                          onClick={() => handleEnqueueMt(rep.buy_symbol)}
+                        >
+                          <Send size={12} /> 送入 {rep.buy_symbol} 入队列
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {(mtScan.holdings_health || []).length > 0 && (
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                  {mtScan.holdings_health.map((h: any) => (
+                    <div
+                      key={h.symbol}
+                      style={{
+                        padding: '6px 10px',
+                        borderRadius: 6,
+                        border: '1px solid var(--border)',
+                        fontSize: 12,
+                        background: h.is_weak ? 'rgba(239,68,68,0.06)' : 'rgba(16,185,129,0.05)',
+                      }}
+                    >
+                      <b>{h.symbol}</b>{' '}
+                      <span className={`badge ${h.is_weak ? 'badge-red' : 'badge-green'}`} style={{ fontSize: 10 }}>
+                        {h.health_score}分{h.is_weak ? ' · 走弱' : ' · 稳健'}
+                      </span>{' '}
+                      <span className="metric-label">
+                        浮盈 {(h.pnl_pct * 100).toFixed(1)}% · 20日超额 {(h.rs_20d_vs_spy * 100).toFixed(1)}%
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Step 1: Good Stocks Candidate Pool */}
           <div className="card">

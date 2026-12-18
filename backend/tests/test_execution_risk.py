@@ -192,6 +192,7 @@ def test_etf_sleeve_bull_and_bear_regime_hard_limits(tmp_path):
 
 def test_us_market_temperature_10y_detrended():
     import numpy as np
+    import numpy as np
     import pandas as pd
     from app.core.etf_sleeve import compute_us_market_temperature
 
@@ -528,6 +529,7 @@ def test_etf_trade_journal_rationale_and_ledger_reset(tmp_path):
 
 def test_monthly_macd_trend_lifecycle_and_entry_grading():
     import numpy as np
+    import numpy as np
     import pandas as pd
     from app.core.monthly_trend_engine import (
         compute_completed_monthly_macd,
@@ -601,6 +603,7 @@ def test_monthly_macd_trend_lifecycle_and_entry_grading():
 
 def test_build_monthly_trend_chart_overlay_signals_and_stop_line():
     import numpy as np
+    import numpy as np
     import pandas as pd
     from app.core.monthly_trend_engine import build_monthly_trend_chart_overlay
 
@@ -635,6 +638,7 @@ def test_build_monthly_trend_chart_overlay_signals_and_stop_line():
 
 
 def test_champion_overheated_delayed_pullback_and_bear_m4_block():
+    import numpy as np
     import numpy as np
     import pandas as pd
     from app.core.monthly_trend_engine import (
@@ -714,6 +718,7 @@ def test_strict_three_tier_macro_regime_classification():
 
 def test_three_layer_sensitive_risk_and_dynamic_exposure_cap():
     import numpy as np
+    import numpy as np
     import pandas as pd
     from app.core.monthly_trend_engine import (
         compute_sensitive_market_risk,
@@ -767,6 +772,7 @@ def test_three_layer_sensitive_risk_and_dynamic_exposure_cap():
 
 
 def test_three_track_b1_bb_breakout_and_o1_obos_oversold_entries():
+    import numpy as np
     import numpy as np
     import pandas as pd
     from app.core.monthly_trend_engine import (
@@ -822,6 +828,89 @@ def test_three_track_b1_bb_breakout_and_o1_obos_oversold_entries():
     )
     assert custom_cfg.champion_tracks.enabled_tracks == ["B1"]
     assert custom_cfg.champion_tracks.enforce_macro_track_gating is False
+
+
+def test_candidate_ranking_thermometer_and_manual_replacement():
+    from types import SimpleNamespace
+    import numpy as np
+    import pandas as pd
+    from app.core.monthly_trend_engine import (
+        compute_candidate_opportunity_score,
+        evaluate_holdings_and_replacements,
+        summarize_thermometer_context,
+    )
+
+    hot_ctx = summarize_thermometer_context({"sentiment_temp": 78.0, "erp_temp": 70.0, "rate_hike": True})
+    fear_ctx = summarize_thermometer_context({"sentiment_temp": 28.0, "erp_temp": 35.0, "rate_hike": False})
+    norm_ctx = summarize_thermometer_context({"sentiment_temp": 52.0, "erp_temp": 48.0, "rate_hike": False})
+    assert hot_ctx["replacement_spread_threshold"] == 20.0
+    assert fear_ctx["replacement_spread_threshold"] == 12.0
+    assert norm_ctx["replacement_spread_threshold"] == 15.0
+
+    strong_cand = {
+        "symbol": "NVDA",
+        "signal_group": "buy_delayed_pullback",
+        "tier_label": "冠军买点",
+        "agent_gate_passed": True,
+        "agent_composite_score": 2.4,
+        "rs_6m_pct": 0.35,
+        "stop_pct": 0.04,
+        "dist_to_ma20_pct": 0.01,
+        "stock_risk": {"level": "low"},
+    }
+    weak_cand = {
+        "symbol": "WEAKC",
+        "signal_group": "buy_golden_cross",
+        "tier_label": "新金叉",
+        "agent_gate_passed": True,
+        "agent_composite_score": 0.5,
+        "rs_6m_pct": -0.05,
+        "stop_pct": 0.09,
+        "dist_to_ma20_pct": 0.06,
+        "stock_risk": {"level": "high"},
+    }
+    s_score = compute_candidate_opportunity_score(
+        strong_cand, {"score": 82.0}, {"is_weak": False}, norm_ctx
+    )
+    w_score = compute_candidate_opportunity_score(
+        weak_cand, {"score": 40.0}, {"is_weak": True}, hot_ctx
+    )
+    assert s_score["score"] > w_score["score"]
+    strong_cand["opportunity_score"] = s_score["score"]
+    strong_cand["winrate_guidance"] = {"score": 82.0, "position_label": "满配标准仓 (1.0x)"}
+    weak_cand["opportunity_score"] = w_score["score"]
+
+    # Build synthetic weak holding (downtrend below MA20) in bear regime (max_positions=4)
+    idx = pd.date_range("2025-01-01", periods=80, freq="B")
+    c_weak = np.linspace(120.0, 90.0, 80)
+    df_weak = pd.DataFrame(
+        {"open": c_weak + 0.5, "high": c_weak + 1.0, "low": c_weak - 1.0, "close": c_weak, "volume": np.full(80, 1e6)},
+        index=idx,
+    )
+    open_pos = [
+        SimpleNamespace(symbol="HOLD1", qty=10, avg_entry_price=110.0, current_price=90.0),
+        SimpleNamespace(symbol="HOLD2", qty=10, avg_entry_price=100.0, current_price=102.0),
+        SimpleNamespace(symbol="HOLD3", qty=10, avg_entry_price=100.0, current_price=101.0),
+        SimpleNamespace(symbol="HOLD4", qty=10, avg_entry_price=100.0, current_price=100.0),
+    ]
+    slot_budget, health, reps = evaluate_holdings_and_replacements(
+        open_positions=open_pos,
+        df_map={"HOLD1": df_weak},
+        constituents={"HOLD1": {"sector": "Tech"}},
+        sector_risk={"sectors": {"Tech": {"is_weak": True}}},
+        spy_ret_20d=0.04,
+        candidates=[strong_cand, weak_cand],
+        macro_regime="bear",
+        temp_ctx=norm_ctx,
+    )
+    assert slot_budget["max_positions"] == 4
+    assert slot_budget["remaining_slots"] == 0
+    assert health[0]["symbol"] == "HOLD1"
+    assert health[0]["is_weak"] is True
+    assert len(reps) == 1
+    assert reps[0]["sell_symbol"] == "HOLD1"
+    assert reps[0]["buy_symbol"] == "NVDA"
+    assert reps[0]["requires_manual_confirm"] is True
 
 
 

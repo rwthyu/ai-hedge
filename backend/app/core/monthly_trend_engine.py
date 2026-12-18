@@ -15,9 +15,10 @@ from app.core.agent_council import AgentCouncil, TickerAnalysisState
 from app.core.alpaca_broker import TradingBroker
 from app.core.config_manager import ConfigManager
 from app.core.data_loader import NASDAQ100_SP500_STOCKS, MarketDataLoader
+from app.core.etf_sleeve import compute_us_market_temperature
 from app.core.indicators import build_technical_snapshot
 from app.core.intraday_timing import calculate_position_size
-from app.core.pattern_matcher import find_similar_patterns
+from app.core.pattern_matcher import compute_pattern_winrate_guidance, find_similar_patterns
 from app.schemas.models import StrategyConfigModel
 from app.storage.database import StorageDB
 
@@ -752,6 +753,257 @@ def resolve_dynamic_exposure_cap(
     return round(min(base_cap, 0.50), 2)
 
 
+def summarize_thermometer_context(temp_data: dict[str, Any] | None) -> dict[str, Any]:
+    """Normalize ETF market thermometer output into a compact context for stock ranking & rotation."""
+    if not temp_data:
+        return {
+            "available": False,
+            "sentiment_temp": 50.0,
+            "erp_temp": 50.0,
+            "rate_hike": False,
+            "temp_zone": "neutral",
+            "temp_label": "温度计中性 (50°C)",
+            "replacement_spread_threshold": 15.0,
+        }
+    sent = float(temp_data.get("sentiment_temp", 50.0))
+    erp_t = float(temp_data.get("erp_temp", 50.0))
+    rate_hike = bool(temp_data.get("rate_hike", False))
+
+    if sent >= 72.0 and erp_t >= 65.0:
+        zone, label, spread = "overheated_expensive", f"过热偏贵 ({sent:.0f}°C / ERP {erp_t:.0f}°C)", 20.0
+    elif sent >= 72.0:
+        zone, label, spread = "overheated", f"情绪偏热 ({sent:.0f}°C)", 20.0
+    elif sent < 35.0 and erp_t < 40.0:
+        zone, label, spread = "golden_fear", f"黄金恐慌区 ({sent:.0f}°C / ERP {erp_t:.0f}°C)", 12.0
+    elif sent < 35.0:
+        zone, label, spread = "fear", f"情绪恐慌 ({sent:.0f}°C)", 12.0
+    elif erp_t >= 65.0:
+        zone, label, spread = "expensive", f"估值偏贵 (ERP {erp_t:.0f}°C)", 17.0
+    else:
+        zone, label, spread = "neutral", f"舒适中性 ({sent:.0f}°C / ERP {erp_t:.0f}°C)", 15.0
+
+    return {
+        "available": True,
+        "sentiment_temp": round(sent, 1),
+        "erp_temp": round(erp_t, 1),
+        "rate_hike": rate_hike,
+        "temp_zone": zone,
+        "temp_label": label,
+        "replacement_spread_threshold": spread,
+    }
+
+
+def compute_candidate_opportunity_score(
+    cand: dict[str, Any],
+    winrate_guidance: dict[str, Any] | None,
+    sector_info: dict[str, Any] | None,
+    temp_ctx: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Compute a deterministic 0-100 'best-of-the-best' opportunity score for a candidate entry."""
+    agent_comp = float(cand.get("agent_composite_score") or 0.0)
+    agent_pts = min(35.0, max(0.0, (agent_comp + 1.0) / 4.0 * 35.0))
+
+    pat_score = float((winrate_guidance or {}).get("score") or 50.0)
+    pattern_pts = min(30.0, max(0.0, pat_score / 100.0 * 30.0))
+
+    rs_6m = float(cand.get("rs_6m_pct") or 0.0)
+    rs_pts = min(20.0, max(0.0, (rs_6m + 0.10) / 0.60 * 20.0))
+
+    risk_sector_pts = 15.0
+    stop_pct = float(cand.get("stop_pct") or 0.0)
+    if stop_pct > 0.08:
+        risk_sector_pts -= 4.0
+    elif stop_pct > 0.06:
+        risk_sector_pts -= 2.0
+
+    stock_lvl = str((cand.get("stock_risk") or {}).get("level") or "low")
+    if stock_lvl == "high":
+        risk_sector_pts -= 6.0
+    elif stock_lvl == "elevated":
+        risk_sector_pts -= 3.0
+
+    is_weak_sec = bool((sector_info or {}).get("is_weak"))
+    if is_weak_sec:
+        risk_sector_pts -= 4.0
+
+    t_ctx = temp_ctx or {}
+    sent = float(t_ctx.get("sentiment_temp", 50.0))
+    rate_hike = bool(t_ctx.get("rate_hike", False))
+    dist20 = float(cand.get("dist_to_ma20_pct") or 0.0)
+    if sent >= 72.0 and dist20 > 0.05:
+        risk_sector_pts -= 4.0
+    elif sent < 35.0 and cand.get("signal_group") == "buy_obos_oversold":
+        risk_sector_pts += 3.0
+    if rate_hike and is_weak_sec:
+        risk_sector_pts -= 2.0
+
+    risk_sector_pts = min(15.0, max(0.0, risk_sector_pts))
+    total = round(min(100.0, max(0.0, agent_pts + pattern_pts + rs_pts + risk_sector_pts)), 1)
+    return {
+        "score": total,
+        "breakdown": {
+            "agent_pts": round(agent_pts, 1),
+            "pattern_pts": round(pattern_pts, 1),
+            "rs_pts": round(rs_pts, 1),
+            "risk_sector_pts": round(risk_sector_pts, 1),
+        },
+    }
+
+
+def evaluate_holdings_and_replacements(
+    open_positions: list[Any],
+    df_map: dict[str, pd.DataFrame],
+    constituents: dict[str, dict[str, Any]],
+    sector_risk: dict[str, Any],
+    spy_ret_20d: float,
+    candidates: list[dict[str, Any]],
+    macro_regime: str,
+    temp_ctx: dict[str, Any],
+) -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]:
+    """
+    Evaluate open holdings health (0-100) and propose manual-confirm replacement pairs
+    when position slots are constrained and a candidate has a significantly higher score.
+    """
+    max_positions = 8 if macro_regime == "bull" else (6 if macro_regime == "neutral" else 4)
+    open_count = len(open_positions)
+    remaining_slots = max(0, max_positions - open_count)
+
+    held_syms = {str(getattr(p, "symbol", "")).upper() for p in open_positions}
+    buy_groups = {"buy_delayed_pullback", "buy_bb_breakout", "buy_obos_oversold", "buy_golden_cross"}
+    ranked_buyables = sorted(
+        [
+            c
+            for c in candidates
+            if c.get("signal_group") in buy_groups and c.get("agent_gate_passed") and c.get("symbol") not in held_syms
+        ],
+        key=lambda x: (-(x.get("opportunity_score") or 0.0), -(x.get("rs_6m_pct") or 0.0)),
+    )
+    for rank_idx, c in enumerate(ranked_buyables, start=1):
+        c["selection_rank"] = rank_idx
+        c["is_top_pick"] = rank_idx <= remaining_slots if remaining_slots > 0 else False
+
+    holdings_health: list[dict[str, Any]] = []
+    sent = float(temp_ctx.get("sentiment_temp", 50.0))
+    rate_hike = bool(temp_ctx.get("rate_hike", False))
+
+    for p in open_positions:
+        sym = str(getattr(p, "symbol", "")).upper()
+        df = df_map.get(sym)
+        entry_p = float(getattr(p, "avg_entry_price", 0.0) or 0.0)
+        cur_p = float(getattr(p, "current_price", 0.0) or 0.0)
+        pnl_pct = (cur_p / entry_p - 1.0) if entry_p > 0 and cur_p > 0 else 0.0
+
+        sec = str((constituents.get(sym) or {}).get("sector") or "Other").strip() or "Other"
+        sec_info = (sector_risk.get("sectors") or {}).get(sec)
+        is_weak_sec = bool((sec_info or {}).get("is_weak"))
+
+        weak_reasons: list[str] = []
+        trend_pts = 17.5
+        rs_20d = 0.0
+        stock_lvl = "low"
+        ma20_val = cur_p
+
+        if df is not None and len(df) >= 50:
+            c_s = df["close"].astype(float)
+            lc = float(c_s.iloc[-1])
+            ma20_val = float(c_s.rolling(20).mean().iloc[-1])
+            ma50_val = float(c_s.rolling(50).mean().iloc[-1])
+            trend_pts = (20.0 if lc > ma20_val else 0.0) + (15.0 if ma20_val > ma50_val else 0.0)
+            if lc <= ma20_val:
+                weak_reasons.append(f"跌破 MA20 (${ma20_val:.2f})")
+            if ma20_val <= ma50_val:
+                weak_reasons.append("MA20 弱于 MA50")
+
+            ret_20d = float(lc / float(c_s.iloc[-21]) - 1.0) if len(c_s) >= 21 else 0.0
+            rs_20d = ret_20d - spy_ret_20d
+            if rs_20d < -0.02:
+                weak_reasons.append(f"20日跑输 SPY {rs_20d * 100:+.1f}%")
+
+            s_risk = compute_stock_risk_alerts(df, spy_ret_20d=spy_ret_20d, sector_info=sec_info)
+            stock_lvl = str(s_risk.get("level") or "low")
+            if stock_lvl != "low" and s_risk.get("alerts"):
+                weak_reasons.extend(s_risk["alerts"][:2])
+
+        rs_pts = min(25.0, max(0.0, (rs_20d + 0.08) / 0.16 * 25.0))
+        pnl_pts = min(25.0, max(0.0, (pnl_pct + 0.08) / 0.23 * 25.0))
+
+        risk_sector_pts = 15.0
+        if stock_lvl == "high":
+            risk_sector_pts -= 7.0
+        elif stock_lvl == "elevated":
+            risk_sector_pts -= 3.0
+        if is_weak_sec:
+            risk_sector_pts -= 4.0
+            weak_reasons.append(f"所属行业转弱 ({sec})")
+        if sent >= 72.0 and stock_lvl != "low":
+            risk_sector_pts -= 3.0
+        if rate_hike and is_weak_sec:
+            risk_sector_pts -= 2.0
+        risk_sector_pts = max(0.0, risk_sector_pts)
+
+        health_score = round(min(100.0, max(0.0, trend_pts + rs_pts + pnl_pts + risk_sector_pts)), 1)
+        is_weak = health_score < 55.0 or (cur_p > 0 and cur_p <= ma20_val and rs_20d < -0.02)
+
+        holdings_health.append(
+            {
+                "symbol": sym,
+                "sector": sec,
+                "qty": int(getattr(p, "qty", 0)),
+                "current_price": round(cur_p, 2),
+                "pnl_pct": round(pnl_pct, 4),
+                "rs_20d_vs_spy": round(rs_20d, 4),
+                "health_score": health_score,
+                "is_weak": is_weak,
+                "weak_reasons": weak_reasons[:4],
+                "stock_risk_level": stock_lvl,
+            }
+        )
+
+    holdings_health.sort(key=lambda h: h["health_score"])
+
+    spread_thresh = float(temp_ctx.get("replacement_spread_threshold", 15.0))
+    replacements: list[dict[str, Any]] = []
+    if open_count >= max_positions or remaining_slots <= 1:
+        weak_holdings = [h for h in holdings_health if h["is_weak"]]
+        used_cands: set[str] = set()
+        for h in weak_holdings:
+            for c in ranked_buyables:
+                csym = c["symbol"]
+                if csym in used_cands:
+                    continue
+                c_score = float(c.get("opportunity_score") or 0.0)
+                spread = round(c_score - h["health_score"], 1)
+                if spread >= spread_thresh:
+                    used_cands.add(csym)
+                    wg = c.get("winrate_guidance") or {}
+                    replacements.append(
+                        {
+                            "sell_symbol": h["symbol"],
+                            "sell_health_score": h["health_score"],
+                            "sell_pnl_pct": h["pnl_pct"],
+                            "sell_reasons": h["weak_reasons"],
+                            "buy_symbol": csym,
+                            "buy_opportunity_score": c_score,
+                            "buy_winrate_score": wg.get("score"),
+                            "buy_position_label": wg.get("position_label", "标准仓"),
+                            "buy_signal_label": c.get("tier_label", c.get("signal_group")),
+                            "score_spread": spread,
+                            "spread_threshold": spread_thresh,
+                            "thermometer_note": f"ETF 温度计: {temp_ctx.get('temp_label', '中性')}（置换分差门槛 {spread_thresh:.0f} 分）",
+                            "requires_manual_confirm": True,
+                        }
+                    )
+                    break
+
+    slot_budget = {
+        "max_positions": max_positions,
+        "open_positions_count": open_count,
+        "remaining_slots": remaining_slots,
+        "buyable_candidates_count": len(ranked_buyables),
+    }
+    return slot_budget, holdings_health, replacements
+
+
 def compute_sector_risk_map(
     df_map: dict[str, pd.DataFrame],
     constituents: dict[str, dict[str, Any]],
@@ -992,6 +1244,32 @@ async def scan_sp500_ndx100_monthly_trend(
             vix_df = None
 
     market_risk = compute_sensitive_market_risk(spy_df, vix_df, df_map)
+    qqq_df = tnx_df = tlt_df = None
+    if loader.mode != "synthetic":
+        try:
+            qqq_df = loader.load_daily_ohlcv("QQQ", years=10, allow_stale=True)
+        except Exception:
+            qqq_df = None
+        try:
+            tnx_df = loader.load_daily_ohlcv("^TNX", years=10, allow_stale=True)
+        except Exception:
+            tnx_df = None
+        try:
+            tlt_df = loader.load_daily_ohlcv("TLT", years=10, allow_stale=True)
+        except Exception:
+            tlt_df = None
+    try:
+        raw_temp = compute_us_market_temperature(
+            spy_df,
+            qqq_df=qqq_df,
+            vix_df=vix_df,
+            tnx_df=tnx_df,
+            tlt_df=tlt_df,
+            window_years=10 if loader.mode != "synthetic" else 2,
+        )
+    except Exception:
+        raw_temp = None
+    temp_ctx = summarize_thermometer_context(raw_temp)
     open_positions = broker.list_positions()
     sector_risk = compute_sector_risk_map(df_map, constituents, spy_ret_5d, open_positions)
     effective_max_exposure_pct = resolve_dynamic_exposure_cap(
@@ -1259,19 +1537,64 @@ async def scan_sp500_ndx100_monthly_trend(
             risk_cfg=effective_risk_cfg,
             current_invested_value=current_invested,
         )
-        effective_scale = float(cand["size_scale"]) * regime_scale
+        wg: dict[str, Any] | None = None
+        try:
+            pat_res = find_similar_patterns(sym, df, cfg.pattern_matching)
+            wg = compute_pattern_winrate_guidance(pat_res)
+        except Exception:
+            wg = None
+
+        opp = compute_candidate_opportunity_score(
+            cand=cand,
+            winrate_guidance=wg,
+            sector_info=sector_risk["sectors"].get(c_sec),
+            temp_ctx=temp_ctx,
+        )
+        cand["winrate_guidance"] = wg
+        cand["opportunity_score"] = opp["score"]
+        cand["opportunity_breakdown"] = opp["breakdown"]
+
+        pat_scale = float((wg or {}).get("position_scale") if wg is not None else 1.0)
+        effective_scale = float(cand["size_scale"]) * regime_scale * pat_scale
         scaled_shares = int(base_shares * effective_scale) if (cand["agent_gate_passed"] and effective_scale > 0) else 0
         cand["macro_regime"] = macro_regime
         cand["regime_scale"] = regime_scale
+        cand["pattern_position_scale"] = pat_scale
         cand["suggested_shares"] = scaled_shares
         cand["suggested_position_usd"] = round(scaled_shares * cand["close"], 2)
         final_items.append(cand)
 
-    buy_delayed_pullback = [x for x in final_items if x.get("signal_group") == "buy_delayed_pullback"]
-    buy_bb_breakout = [x for x in final_items if x.get("signal_group") == "buy_bb_breakout"]
-    buy_obos_oversold = [x for x in final_items if x.get("signal_group") == "buy_obos_oversold"]
-    buy_golden_cross = [x for x in final_items if x.get("signal_group") == "buy_golden_cross"]
-    watch_overheated = [x for x in final_items if x.get("signal_group") == "watch_overheated"]
+    slot_budget, holdings_health, replacement_suggestions = evaluate_holdings_and_replacements(
+        open_positions=open_positions,
+        df_map=df_map,
+        constituents=constituents,
+        sector_risk=sector_risk,
+        spy_ret_20d=spy_ret_20d,
+        candidates=final_items,
+        macro_regime=macro_regime,
+        temp_ctx=temp_ctx,
+    )
+
+    buy_delayed_pullback = sorted(
+        [x for x in final_items if x.get("signal_group") == "buy_delayed_pullback"],
+        key=lambda x: -(x.get("opportunity_score") or 0.0),
+    )
+    buy_bb_breakout = sorted(
+        [x for x in final_items if x.get("signal_group") == "buy_bb_breakout"],
+        key=lambda x: -(x.get("opportunity_score") or 0.0),
+    )
+    buy_obos_oversold = sorted(
+        [x for x in final_items if x.get("signal_group") == "buy_obos_oversold"],
+        key=lambda x: -(x.get("opportunity_score") or 0.0),
+    )
+    buy_golden_cross = sorted(
+        [x for x in final_items if x.get("signal_group") == "buy_golden_cross"],
+        key=lambda x: -(x.get("opportunity_score") or 0.0),
+    )
+    watch_overheated = sorted(
+        [x for x in final_items if x.get("signal_group") == "watch_overheated"],
+        key=lambda x: -(x.get("opportunity_score") or 0.0),
+    )
 
     cur_exp_pct = round(current_invested / max(risk_status.equity, 1.0), 4)
     deployable_usd = round(max(0.0, risk_status.equity * effective_max_exposure_pct - current_invested), 2)
@@ -1318,6 +1641,10 @@ async def scan_sp500_ndx100_monthly_trend(
         "effective_max_exposure_pct": effective_max_exposure_pct,
         "market_risk": market_risk,
         "sector_risk": sector_risk,
+        "market_temperature": temp_ctx,
+        "slot_budget": slot_budget,
+        "holdings_health": holdings_health,
+        "replacement_suggestions": replacement_suggestions,
         "idle_cash_summary": idle_cash_summary,
         "min_composite_score": min_composite_score,
         "spy_close": round(spy_last, 2),
