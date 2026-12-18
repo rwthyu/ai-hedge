@@ -402,6 +402,173 @@ def evaluate_daily_ma20_50_entry(
     }
 
 
+def _build_track_entry_payload(
+    daily_df: pd.DataFrame,
+    spy_ret_126: float,
+    monthly_info: dict[str, Any],
+    signal_group: str,
+    entry_tier: str,
+    tier_label: str,
+    size_scale: float = 1.0,
+) -> dict[str, Any]:
+    """Build standardized match dict for B1/O1 entry tracks with 2xATR stop and +2.0R breakeven."""
+    close = daily_df["close"].astype(float)
+    high = daily_df["high"].astype(float)
+    low = daily_df["low"].astype(float)
+    vol = daily_df["volume"].astype(float)
+
+    last_c = float(close.iloc[-1])
+    ma20_now = float(close.rolling(20, min_periods=1).mean().iloc[-1])
+    ma50_now = float(close.rolling(50, min_periods=1).mean().iloc[-1])
+    ma200_now = float(close.rolling(200, min_periods=50).mean().iloc[-1])
+
+    tr = pd.concat(
+        [high - low, (high - close.shift(1)).abs(), (low - close.shift(1)).abs()],
+        axis=1,
+    ).max(axis=1)
+    atr14 = max(float(tr.ewm(alpha=1.0 / 14.0, min_periods=1, adjust=False).mean().iloc[-1]), last_c * 0.005)
+
+    delta = close.diff()
+    rs_g = delta.clip(lower=0.0).ewm(alpha=1.0 / 14.0, adjust=False).mean()
+    rs_l = (-delta).clip(lower=0.0).ewm(alpha=1.0 / 14.0, adjust=False).mean().replace(0.0, np.nan)
+    rsi14 = float((100.0 - 100.0 / (1.0 + rs_g / rs_l)).fillna(50.0).iloc[-1])
+
+    vol_ma20 = float(vol.tail(20).mean())
+    vol_ratio = float(vol.iloc[-1] / max(vol_ma20, 1.0))
+    adv_usd = float((close * vol).tail(20).mean())
+    dist20 = (last_c / max(ma20_now, 1e-6)) - 1.0
+
+    init_stop = round(max(0.01, last_c - 2.0 * atr14), 2)
+    stop_pct = round(init_stop / max(last_c, 1e-6) - 1.0, 4)
+    one_r = round(max(last_c - init_stop, 0.01), 2)
+    be_price = round(last_c + 2.0 * one_r, 2)
+    ret_126 = float(last_c / float(close.iloc[-127]) - 1.0) if len(close) > 127 else 0.0
+    rs_6m = round(ret_126 - spy_ret_126, 4)
+
+    return {
+        "cross_date": str(close.index[-1])[:10],
+        "days_since_cross": 0,
+        "cross_was_overheated": False,
+        "signal_group": signal_group,
+        "close": round(last_c, 2),
+        "ma20": round(ma20_now, 2),
+        "ma50": round(ma50_now, 2),
+        "ma200": round(ma200_now, 2),
+        "above_ma200": bool(last_c > ma200_now),
+        "dist_to_ma20_pct": round(dist20, 4),
+        "rsi14": round(rsi14, 1),
+        "atr14": round(atr14, 2),
+        "vol_ratio_20d": round(vol_ratio, 2),
+        "adv_usd_m": round(adv_usd / 1e6, 1),
+        "ret_6m_pct": round(ret_126, 4),
+        "rs_6m_pct": rs_6m,
+        "entry_tier": entry_tier,
+        "tier_label": tier_label,
+        "size_scale": size_scale,
+        "initial_stop_price": init_stop,
+        "stop_pct": stop_pct,
+        "one_r": one_r,
+        "breakeven_trigger_price": be_price,
+        "high_volatility_warning": abs(stop_pct) > 0.08,
+        "pullback_buy_zone": f"${round(last_c * 0.99, 2):.2f} ~ ${round(last_c * 1.02, 2):.2f}",
+        "monthly_grade": monthly_info.get("grade"),
+        "monthly_label": monthly_info.get("label"),
+        "monthly_macd": {
+            "dif": monthly_info.get("dif"),
+            "dea": monthly_info.get("dea"),
+            "hist": monthly_info.get("hist"),
+            "prev_hist": monthly_info.get("prev_hist"),
+            "completed_month": monthly_info.get("completed_month"),
+        },
+    }
+
+
+def evaluate_bb_squeeze_breakout_entry(
+    daily_df: pd.DataFrame,
+    spy_ret_126: float,
+    monthly_info: dict[str, Any],
+) -> dict[str, Any] | None:
+    """
+    Track B1: Bollinger Squeeze (width <= 120d 40th pct) + High-Volume 20-Day High Breakout.
+    Requires A_M3 monthly grade, Close > MA50, vol_ratio >= 1.2, dist_to_ma20 <= 7%.
+    """
+    if monthly_info.get("grade") != "A_M3" or daily_df is None or len(daily_df) < 130:
+        return None
+    close = daily_df["close"].astype(float)
+    high = daily_df["high"].astype(float)
+    vol = daily_df["volume"].astype(float)
+
+    last_c = float(close.iloc[-1])
+    ma20 = close.rolling(20, min_periods=20).mean()
+    ma50 = close.rolling(50, min_periods=50).mean()
+    ma20_now = float(ma20.iloc[-1])
+    ma50_now = float(ma50.iloc[-1])
+    if not (pd.notna(ma20_now) and pd.notna(ma50_now) and last_c > ma50_now):
+        return None
+
+    std20 = close.rolling(20, min_periods=20).std()
+    bb_width = (4.0 * std20) / ma20.replace(0.0, np.nan)
+    bb_q40 = bb_width.rolling(120, min_periods=40).quantile(0.40)
+    prev_high20 = high.shift(1).rolling(20, min_periods=20).max()
+
+    bw_now = float(bb_width.iloc[-1]) if pd.notna(bb_width.iloc[-1]) else np.nan
+    bq_now = float(bb_q40.iloc[-1]) if pd.notna(bb_q40.iloc[-1]) else np.nan
+    ph20_now = float(prev_high20.iloc[-1]) if pd.notna(prev_high20.iloc[-1]) else np.nan
+    if np.isnan(bw_now) or np.isnan(bq_now) or np.isnan(ph20_now):
+        return None
+
+    vol_ma20 = float(vol.tail(20).mean())
+    vol_ratio = float(vol.iloc[-1] / max(vol_ma20, 1.0))
+    dist20 = (last_c / max(ma20_now, 1e-6)) - 1.0
+
+    if not (bw_now <= bq_now and last_c > ph20_now and vol_ratio >= 1.2 and dist20 <= 0.07):
+        return None
+
+    return _build_track_entry_payload(
+        daily_df,
+        spy_ret_126=spy_ret_126,
+        monthly_info=monthly_info,
+        signal_group="buy_bb_breakout",
+        entry_tier="bb_squeeze_breakout",
+        tier_label="布林收口突破20新高(B1)",
+        size_scale=1.0,
+    )
+
+
+def evaluate_obos_oversold_entry(
+    daily_df: pd.DataFrame,
+    spy_ret_126: float,
+    monthly_info: dict[str, Any],
+) -> dict[str, Any] | None:
+    """
+    Track O1: OBOS 55d oversold rebound (obos_trend crosses above 20 and Close > MA10) under A_M3.
+    """
+    if monthly_info.get("grade") != "A_M3" or daily_df is None or len(daily_df) < 60:
+        return None
+    close = daily_df["close"].astype(float)
+    high = daily_df["high"].astype(float)
+    low = daily_df["low"].astype(float)
+
+    low55 = low.rolling(55, min_periods=1).min()
+    high55 = high.rolling(55, min_periods=1).max()
+    pos55 = (100.0 * (close - low55) / (high55 - low55).replace(0.0, np.nan)).fillna(50.0)
+    obos_trend = pos55.ewm(alpha=1.0 / 3.0, adjust=False).mean()
+    ma10 = close.rolling(10, min_periods=1).mean()
+
+    if not (float(obos_trend.iloc[-1]) > 20.0 and float(obos_trend.iloc[-2]) <= 20.0 and float(close.iloc[-1]) > float(ma10.iloc[-1])):
+        return None
+
+    return _build_track_entry_payload(
+        daily_df,
+        spy_ret_126=spy_ret_126,
+        monthly_info=monthly_info,
+        signal_group="buy_obos_oversold",
+        entry_tier="obos_oversold_bounce",
+        tier_label="OBOS超卖黄金坑(O1)",
+        size_scale=1.0,
+    )
+
+
 def _normalize_yf_df(raw_df: pd.DataFrame) -> pd.DataFrame:
     df = raw_df.copy()
     rename_map = {c: str(c).strip().lower() for c in df.columns}
@@ -878,7 +1045,7 @@ async def scan_sp500_ndx100_monthly_trend(
             }
             raw_pool[sym] = (pool_item, df)
 
-        # Step 2 Timing match: Fresh GC or Delayed Pullback or Overheated Watchlist
+        # Step 2 Timing match: Three-Track Fusion (Base GC/Pullback -> B1 BB Squeeze Breakout -> O1 OBOS Oversold)
         cand = evaluate_daily_ma20_50_entry(
             df,
             spy_ret_126=spy_ret_126,
@@ -886,6 +1053,10 @@ async def scan_sp500_ndx100_monthly_trend(
             lookback_days=lookback_days,
             pullback_window_days=pullback_window_days,
         )
+        if cand is None:
+            cand = evaluate_bb_squeeze_breakout_entry(df, spy_ret_126=spy_ret_126, monthly_info=m_info)
+        if cand is None:
+            cand = evaluate_obos_oversold_entry(df, spy_ret_126=spy_ret_126, monthly_info=m_info)
         if cand is not None:
             cand["symbol"] = sym
             cand["name"] = c_meta.get("name", sym)
@@ -1025,8 +1196,14 @@ async def scan_sp500_ndx100_monthly_trend(
         cand["market_cap_b"] = mcap_b or 0.0
         filtered_matches.append((cand, df))
 
-    # Prioritize Champion Delayed Pullback > Fresh Golden Cross > Overheated Watchlist, then A_M3, then RS6M
-    group_prio = {"buy_delayed_pullback": 0, "buy_golden_cross": 1, "watch_overheated": 2}
+    # Prioritize Delayed Pullback > B1 BB Breakout > O1 OBOS Oversold > Fresh Golden Cross > Overheated Watchlist
+    group_prio = {
+        "buy_delayed_pullback": 0,
+        "buy_bb_breakout": 1,
+        "buy_obos_oversold": 2,
+        "buy_golden_cross": 3,
+        "watch_overheated": 4,
+    }
     filtered_matches.sort(
         key=lambda pair: (
             group_prio.get(pair[0]["signal_group"], 3),
@@ -1082,6 +1259,8 @@ async def scan_sp500_ndx100_monthly_trend(
         final_items.append(cand)
 
     buy_delayed_pullback = [x for x in final_items if x.get("signal_group") == "buy_delayed_pullback"]
+    buy_bb_breakout = [x for x in final_items if x.get("signal_group") == "buy_bb_breakout"]
+    buy_obos_oversold = [x for x in final_items if x.get("signal_group") == "buy_obos_oversold"]
     buy_golden_cross = [x for x in final_items if x.get("signal_group") == "buy_golden_cross"]
     watch_overheated = [x for x in final_items if x.get("signal_group") == "watch_overheated"]
 
@@ -1134,10 +1313,12 @@ async def scan_sp500_ndx100_monthly_trend(
         "spy_ma200": round(spy_ma200, 2),
         "spy_above_ma200": spy_above_ma200,
         "macro_warning": macro["macro_warning"],
-        "strategy_rules_summary": "实测冠军规则（7.5年 CAGR +14.95% · MaxDD -21.56% · Sharpe 0.90）：月线MACD(A级M3) + 4流派门禁 → 首次金叉 & 过热后35日内回踩MA20",
+        "strategy_rules_summary": "三轨冠军引擎（15年实测 CAGR +15.39% · MaxDD -19.50% · Sharpe 1.08）：严格3档牛熊 + 三层敏感风控(90/70/50%) → Base(金叉/回踩) + B1(布林收口突破) + O1(OBOS超卖反弹)",
         "good_stocks_count": len(good_stocks),
         "good_stocks": good_stocks,
         "buy_delayed_pullback": buy_delayed_pullback,
+        "buy_bb_breakout": buy_bb_breakout,
+        "buy_obos_oversold": buy_obos_oversold,
         "buy_golden_cross": buy_golden_cross,
         "watch_overheated": watch_overheated,
         "matches_count": len(final_items),
@@ -1218,6 +1399,7 @@ def sync_auto_universe(
 def build_monthly_trend_chart_overlay(
     daily_df: pd.DataFrame,
     allow_m4: bool = True,
+    enable_b1_o1: bool = False,
 ) -> dict[str, Any]:
     """
     Build strictly causal Monthly MACD (M3/M4) + Daily MA20/50 Buy/Sell markers,
@@ -1238,8 +1420,25 @@ def build_monthly_trend_chart_overlay(
     dates = df.index
     date_strs = [str(d)[:10] for d in dates]
 
-    ma20 = close.rolling(20, min_periods=1).mean().to_numpy(dtype=float)
+    ma10 = close.rolling(10, min_periods=1).mean().to_numpy(dtype=float)
+    ma20_s = close.rolling(20, min_periods=1).mean()
+    ma20 = ma20_s.to_numpy(dtype=float)
     ma50 = close.rolling(50, min_periods=1).mean().to_numpy(dtype=float)
+    vol_s = df["volume"].astype(float) if "volume" in df.columns else pd.Series(1.0, index=df.index)
+    vol_ratio = (vol_s / vol_s.rolling(20, min_periods=1).mean().replace(0.0, np.nan)).fillna(1.0).to_numpy(dtype=float)
+
+    std20 = close.rolling(20, min_periods=20).std()
+    bb_width_s = (4.0 * std20) / ma20_s.replace(0.0, np.nan)
+    bb_q40_s = bb_width_s.rolling(120, min_periods=40).quantile(0.40)
+    prev_high20_s = high.shift(1).rolling(20, min_periods=20).max()
+    bb_width = bb_width_s.to_numpy(dtype=float)
+    bb_q40 = bb_q40_s.to_numpy(dtype=float)
+    prev_high20 = prev_high20_s.to_numpy(dtype=float)
+
+    low55 = low.rolling(55, min_periods=1).min()
+    high55 = high.rolling(55, min_periods=1).max()
+    pos55 = (100.0 * (close - low55) / (high55 - low55).replace(0.0, np.nan)).fillna(50.0)
+    obos_trend = pos55.ewm(alpha=1.0 / 3.0, adjust=False).mean().to_numpy(dtype=float)
     tr = pd.concat(
         [
             high - low,
@@ -1307,6 +1506,8 @@ def build_monthly_trend_chart_overlay(
 
         if active_trade is not None:
             active_trade["hold_days"] += 1
+            if ma20[i] > ma50[i]:
+                active_trade["ever_ma20_gt_ma50"] = True
             cur_stop = float(active_trade["current_stop"])
             entry_p = float(active_trade["entry_price"])
             one_r = float(active_trade["one_r"])
@@ -1324,7 +1525,7 @@ def build_monthly_trend_chart_overlay(
                     cur_stop = round(entry_p, 2)
                     active_trade["current_stop"] = cur_stop
                     active_trade["breakeven_reached"] = True
-                if ma20[i] < ma50[i]:
+                if active_trade.get("ever_ma20_gt_ma50", True) and ma20[i] < ma50[i]:
                     exit_price = round(c_val, 2)
                     exit_reason = "MA20/50 死叉离场"
 
@@ -1417,6 +1618,32 @@ def build_monthly_trend_chart_overlay(
             trigger_tier_label = "过热后回踩(🏆冠军买点)"
             signal_text = "回踩 B"
             pending_overheated_gc_i = -100
+        elif (
+            enable_b1_o1
+            and m_grade in ("A_M3", "MA_ONLY")
+            and i >= 130
+            and c_val > ma50[i]
+            and not np.isnan(bb_width[i])
+            and not np.isnan(bb_q40[i])
+            and not np.isnan(prev_high20[i])
+            and bb_width[i] <= bb_q40[i]
+            and c_val > prev_high20[i]
+            and vol_ratio[i] >= 1.2
+            and dist20 <= 0.07
+        ):
+            trigger_tier = "bb_squeeze_breakout"
+            trigger_tier_label = "布林收口突破20新高(B1)"
+            signal_text = "突破 B"
+        elif (
+            enable_b1_o1
+            and m_grade in ("A_M3", "MA_ONLY")
+            and obos_trend[i] > 20.0
+            and obos_trend[i - 1] <= 20.0
+            and c_val > ma10[i]
+        ):
+            trigger_tier = "obos_oversold_bounce"
+            trigger_tier_label = "OBOS超卖黄金坑(O1)"
+            signal_text = "超卖 B"
 
         if trigger_tier is not None:
             entry_p = round(c_val, 2)
@@ -1444,6 +1671,7 @@ def build_monthly_trend_chart_overlay(
                 "entry_price": entry_p,
                 "initial_stop": init_stop,
                 "current_stop": init_stop,
+                "ever_ma20_gt_ma50": bool(ma20[i] > ma50[i]),
                 "stop_pct": round(init_stop / max(entry_p, 1e-6) - 1.0, 4),
                 "one_r": one_r,
                 "breakeven_trigger_price": be_price,

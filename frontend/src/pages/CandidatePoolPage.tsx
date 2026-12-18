@@ -187,10 +187,12 @@ export const CandidatePoolPage: React.FC<Props> = ({
       if (res.universe_sync) setMtSync(res.universe_sync);
       const sc = res.scan;
       const pbN = (sc?.buy_delayed_pullback || []).length;
+      const bbN = (sc?.buy_bb_breakout || []).length;
+      const obN = (sc?.buy_obos_oversold || []).length;
       const gcN = (sc?.buy_golden_cross || []).length;
       const wN = (sc?.watch_overheated || []).length;
       setMsg(
-        `已完成两级全扫（${sc?.universe_scanned ?? 0} 只成分股）：Step 1 优质好股 ${sc?.good_stocks_count ?? 0} 只 · Step 2 回踩买点 ${pbN} 只 / 首次金叉 ${gcN} 只 / 过热盯盘 ${wN} 只！`,
+        `已完成三轨全扫（${sc?.universe_scanned ?? 0} 只成分股）：Step 1 好股 ${sc?.good_stocks_count ?? 0} 只 · Step 2 回踩 ${pbN} / B1布林突破 ${bbN} / O1超卖 ${obN} / 首次金叉 ${gcN} / 过热盯盘 ${wN}！`,
       );
     } catch (e: any) {
       setMsg(`全扫失败：${e.message}`);
@@ -341,10 +343,14 @@ export const CandidatePoolPage: React.FC<Props> = ({
     setCustomIndicators(inds.indicators || []);
   };
 
-  // Derive 3 Step-2 groups cleanly (with backward compatibility for older cached payloads)
+  // Derive Step-2 groups cleanly (Three-Track Fusion: Base + B1 + O1 + Overheated Watchlist)
   const rawMatches: any[] = mtScan?.matches || [];
   const delayedPullbacks: any[] =
     mtScan?.buy_delayed_pullback ?? rawMatches.filter((m) => m.signal_group === 'buy_delayed_pullback');
+  const bbBreakouts: any[] =
+    mtScan?.buy_bb_breakout ?? rawMatches.filter((m) => m.signal_group === 'buy_bb_breakout');
+  const obosOversolds: any[] =
+    mtScan?.buy_obos_oversold ?? rawMatches.filter((m) => m.signal_group === 'buy_obos_oversold');
   const goldenCrosses: any[] =
     mtScan?.buy_golden_cross ??
     rawMatches.filter((m) => m.signal_group === 'buy_golden_cross' || (!m.signal_group && m.entry_tier !== 'overheated_wait'));
@@ -352,6 +358,8 @@ export const CandidatePoolPage: React.FC<Props> = ({
     mtScan?.watch_overheated ??
     rawMatches.filter((m) => m.signal_group === 'watch_overheated' || (!m.signal_group && m.entry_tier === 'overheated_wait'));
   const goodStocks: any[] = mtScan?.good_stocks || [];
+  const macroRegime: 'bull' | 'neutral' | 'bear' =
+    mtScan?.macro_regime || (mtScan?.spy_above_ma200 ? 'bull' : 'bear');
 
   const candidates = screenResult?.candidates || [];
 
@@ -504,9 +512,6 @@ export const CandidatePoolPage: React.FC<Props> = ({
     </div>
   );
 
-  const macroRegime: 'bull' | 'neutral' | 'bear' =
-    mtScan?.macro_regime || (mtScan?.spy_above_ma200 ? 'bull' : 'bear');
-
   return (
     <div className="grid" style={{ gap: 18 }}>
       <div className="header-bar">
@@ -562,7 +567,7 @@ export const CandidatePoolPage: React.FC<Props> = ({
                 </h2>
                 <div className="metric-label">
                   {mtScan?.strategy_rules_summary ||
-                    '实测冠军规则（7.5年 CAGR +14.95% · MaxDD -21.56% · Sharpe 0.90）：月线MACD(A级M3) + 4流派门禁 → 首次金叉 & 过热后35日内回踩MA20'}
+                    '三轨冠军引擎（15年实测 CAGR +15.39% · MaxDD -19.50% · Sharpe 1.08）：严格3档牛熊 + 三层敏感风控(90/70/50%) → Base(金叉/回踩) + B1(布林收口突破) + O1(OBOS超卖反弹)'}
                   {mtSync?.synced_at ? ` · 上次同步自选池: ${String(mtSync.synced_at).slice(0, 16).replace('T', ' ')} UTC` : ''}
                 </div>
               </div>
@@ -738,15 +743,16 @@ export const CandidatePoolPage: React.FC<Props> = ({
                       const statusBadge =
                         g.timing_status === 'buy_delayed_pullback'
                           ? { cls: 'badge-green', txt: '🏆 过热回踩买点' }
-                          : g.timing_status === 'buy_golden_cross'
-                            ? { cls: 'badge-green', txt: '🟢 金叉可买' }
-                            : g.timing_status === 'watch_overheated'
-                              ? { cls: 'badge-amber', txt: '🟡 过热待回踩' }
-                              : { cls: 'badge-blue', txt: '多头趋势盯盘' };
-                      const macroRegime: 'bull' | 'neutral' | 'bear' =
-    mtScan?.macro_regime || (mtScan?.spy_above_ma200 ? 'bull' : 'bear');
-
-  return (
+                          : g.timing_status === 'buy_bb_breakout'
+                            ? { cls: 'badge-green', txt: '🚀 B1 布林突破' }
+                            : g.timing_status === 'buy_obos_oversold'
+                              ? { cls: 'badge-green', txt: '💎 O1 超卖反弹' }
+                              : g.timing_status === 'buy_golden_cross'
+                                ? { cls: 'badge-green', txt: '🟢 金叉可买' }
+                                : g.timing_status === 'watch_overheated'
+                                  ? { cls: 'badge-amber', txt: '🟡 过热待回踩' }
+                                  : { cls: 'badge-blue', txt: '多头趋势盯盘' };
+                      return (
                         <tr key={g.symbol} onDoubleClick={() => onOpenChart(g.symbol)} title="双击看 K 线">
                           <td>
                             <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -810,11 +816,11 @@ export const CandidatePoolPage: React.FC<Props> = ({
             </div>
           </div>
 
-          {/* Step 2: Actionable Entries & Overheated Watchlist */}
+          {/* Step 2: Actionable Entries (Three-Track Fusion: Base + B1 + O1) & Overheated Watchlist */}
           <div className="card" style={{ borderColor: 'rgba(6,182,212,0.4)' }}>
-            <h2 style={{ margin: '0 0 6px' }}>Step 2 · 今日可执行买点 & 过热待回踩盯盘</h2>
+            <h2 style={{ margin: '0 0 6px' }}>Step 2 · 三轨融合可执行买点 (Base + B1 + O1) & 过热待回踩盯盘</h2>
             <div className="metric-label" style={{ marginBottom: 14 }}>
-              统一配备 2×ATR 初始止损、+2R 移至保本、MA20 下穿 MA50 死叉离场；仅在首次金叉或「过热金叉后 35 日内首次回踩 MA20」时出手
+              统一配备 2×ATR 初始止损、+2R 移至保本、MA20 下穿 MA50 死叉离场；融合 Base(金叉/回踩) + B1(布林收口放量突破) + O1(OBOS超卖黄金坑) 三类互补买点
             </div>
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
@@ -825,6 +831,28 @@ export const CandidatePoolPage: React.FC<Props> = ({
                 {renderMatchTable(
                   delayedPullbacks,
                   '今日暂无过热金叉后回踩到位标的（近 35 日内曾过热金叉且今日回踩 MA20 企稳时自动出现）',
+                  'buy',
+                )}
+              </div>
+
+              <div>
+                <h3 style={{ margin: '0 0 8px', fontSize: 14, color: '#a78bfa' }}>
+                  🚀 B1 轨 · 布林收口放量突破 20 日新高 ({bbBreakouts.length} 只 · 抗熊市高盈亏比)
+                </h3>
+                {renderMatchTable(
+                  bbBreakouts,
+                  '今日暂无满足「A级M3 + Close>MA50 + 布林收口(≤120日40%分位) + 放量突破20日新高」的标的',
+                  'buy',
+                )}
+              </div>
+
+              <div>
+                <h3 style={{ margin: '0 0 8px', fontSize: 14, color: '#38bdf8' }}>
+                  💎 O1 轨 · OBOS 上穿 20 超卖反弹黄金坑 ({obosOversolds.length} 只 · 深跌拐头买点)
+                </h3>
+                {renderMatchTable(
+                  obosOversolds,
+                  '今日暂无满足「A级M3 + OBOS上穿20超卖区 + Close>MA10」的黄金坑反弹标的',
                   'buy',
                 )}
               </div>

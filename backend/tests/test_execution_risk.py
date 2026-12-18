@@ -762,5 +762,56 @@ def test_three_layer_sensitive_risk_and_dynamic_exposure_cap():
     assert "财报≤3天禁开仓" in stk_risk["alerts"]
 
 
+def test_three_track_b1_bb_breakout_and_o1_obos_oversold_entries():
+    import numpy as np
+    import pandas as pd
+    from app.core.monthly_trend_engine import (
+        evaluate_bb_squeeze_breakout_entry,
+        evaluate_obos_oversold_entry,
+    )
+
+    # 1) B1: Wide volatile swing earlier (bars 0..100), then tight consolidation (bars 100..159), then high-vol 20d breakout
+    n = 160
+    idx = pd.date_range("2025-01-01", periods=n, freq="B")
+    rng = np.random.default_rng(7)
+    c = np.full(n, 100.0)
+    c[:100] = 100.0 + 10.0 * np.sin(np.linspace(0, 8 * np.pi, 100))
+    c[100:159] = 102.0 + rng.normal(0.0, 0.15, size=59)
+    c[159] = 105.5  # Breakout above 20d high while still within +7% of MA20 (~102.2)
+    high = c + 0.4
+    low = c - 0.4
+    vol = np.full(n, 2_000_000.0)
+    vol[159] = 3_600_000.0  # vol_ratio >= 1.2
+    df_b1 = pd.DataFrame({"open": c - 0.2, "high": high, "low": low, "close": c, "volume": vol}, index=idx)
+
+    assert evaluate_bb_squeeze_breakout_entry(df_b1, 0.02, {"grade": "B_M4"}) is None
+    b1 = evaluate_bb_squeeze_breakout_entry(df_b1, 0.02, {"grade": "A_M3", "label": "A级(M3标准多头)"})
+    assert b1 is not None
+    assert b1["signal_group"] == "buy_bb_breakout"
+    assert b1["entry_tier"] == "bb_squeeze_breakout"
+
+    # 2) O1: Deep 55d drop then sharp rebound crossing obos_trend > 20 and Close > MA10
+    n2 = 75
+    idx2 = pd.date_range("2025-06-01", periods=n2, freq="B")
+    c2 = np.linspace(150.0, 100.0, n2)
+    c2[-5:] = [100.0, 100.5, 101.0, 102.0, 128.0]
+    df_o1 = pd.DataFrame(
+        {
+            "open": c2 - 0.5,
+            "high": c2 + 0.8,
+            "low": c2 - 0.8,
+            "close": c2,
+            "volume": np.full(n2, 2_000_000.0),
+        },
+        index=idx2,
+    )
+    assert evaluate_obos_oversold_entry(df_o1, 0.02, {"grade": "BEAR"}) is None
+    o1 = evaluate_obos_oversold_entry(df_o1, 0.02, {"grade": "A_M3", "label": "A级(M3标准多头)"})
+    assert o1 is not None
+    assert o1["signal_group"] == "buy_obos_oversold"
+    assert o1["entry_tier"] == "obos_oversold_bounce"
+
+
+
 
 

@@ -326,6 +326,8 @@ def test_monthly_trend_scan_and_sync_universe_e2e(tmp_path):
         "good_stocks",
         "good_stocks_count",
         "buy_delayed_pullback",
+        "buy_bb_breakout",
+        "buy_obos_oversold",
         "buy_golden_cross",
         "watch_overheated",
         "m4_blocked_by_bear_market",

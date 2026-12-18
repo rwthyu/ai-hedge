@@ -1025,7 +1025,7 @@ def get_market_candles(
         try:
             from app.core.monthly_trend_engine import build_monthly_trend_chart_overlay
 
-            monthly_trend_overlay = build_monthly_trend_chart_overlay(df, allow_m4=True)
+            monthly_trend_overlay = build_monthly_trend_chart_overlay(df, allow_m4=True, enable_b1_o1=True)
         except Exception:
             monthly_trend_overlay = None
 
@@ -1602,11 +1602,15 @@ def enqueue_monthly_trend_signal(symbol: str, request: Request):
 
     one_r = float(match["one_r"])
     entry_p = float(match["close"])
-    signal_desc = (
-        f"🏆 过热金叉后回踩MA20 (金叉日 {match.get('cross_date')})"
-        if match.get("signal_group") == "buy_delayed_pullback"
-        else f"日线MA20/50金叉 ({match.get('cross_date')})"
-    )
+    sg = match.get("signal_group")
+    if sg == "buy_delayed_pullback":
+        signal_desc = f"🏆 过热金叉后回踩MA20 (金叉日 {match.get('cross_date')})"
+    elif sg == "buy_bb_breakout":
+        signal_desc = "🚀 布林收口放量突破20日新高 (B1)"
+    elif sg == "buy_obos_oversold":
+        signal_desc = "💎 OBOS上穿20超卖黄金坑 (O1)"
+    else:
+        signal_desc = f"日线MA20/50金叉 ({match.get('cross_date')})"
     if regime_scale <= 0.5:
         regime_note = " · 熊市A级半仓(0.5x)"
     elif regime_scale < 1.0:
