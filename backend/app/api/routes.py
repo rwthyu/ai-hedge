@@ -14,7 +14,7 @@ from app.core.agent_council import TickerAnalysisState
 from app.core.alpaca_broker import BrokerError
 from app.core.custom_indicators import CustomIndicatorError
 from app.core.data_loader import BUILTIN_METADATA, evaluate_liquidity_filter
-from app.core.etf_sleeve import EtfSleeveError, EtfSleeveManager, compute_us_market_temperature
+from app.core.etf_sleeve import DEFENSIVE_ETFS, EQUITY_BROAD_ETFS, EtfSleeveError, EtfSleeveManager, compute_us_market_temperature
 from app.core.indicators import build_technical_snapshot, compute_indicators_df
 from app.core.pattern_matcher import compute_pattern_winrate_guidance, find_similar_patterns
 from app.core.rule_engine import (
@@ -248,10 +248,37 @@ def get_watchlist(request: Request):
     equity = float(risk.equity or 0.0)
 
     enriched_positions = []
+    stock_value = 0.0
+    stock_count = 0
+    etf_value = 0.0
+    etf_equity_value = 0.0
+    etf_defensive_value = 0.0
+    etf_count = 0
+    etf_set = {s.upper() for s in (cfg.universe.etfs or [])}
+
     for p in positions:
         d = p.model_dump()
+        sym_u = p.symbol.upper()
         market_value = p.qty * p.current_price
         cost_basis = p.qty * p.avg_entry_price
+        is_etf = (sym_u in etf_set) or (sym_u in DEFENSIVE_ETFS) or (sym_u in EQUITY_BROAD_ETFS)
+        if is_etf:
+            asset_class = "etf"
+            etf_bucket = "defensive" if sym_u in DEFENSIVE_ETFS else "equity_broad"
+            etf_value += market_value
+            etf_count += 1
+            if etf_bucket == "defensive":
+                etf_defensive_value += market_value
+            else:
+                etf_equity_value += market_value
+        else:
+            asset_class = "stock"
+            etf_bucket = None
+            stock_value += market_value
+            stock_count += 1
+
+        d["asset_class"] = asset_class
+        d["etf_bucket"] = etf_bucket
         d["market_value"] = round(market_value, 2)
         d["unrealized_pnl_pct"] = round(p.unrealized_pnl / cost_basis, 4) if cost_basis > 0 else 0.0
         d["portfolio_weight_pct"] = round(market_value / equity, 4) if equity > 0 else 0.0
@@ -260,11 +287,116 @@ def get_watchlist(request: Request):
         )
         enriched_positions.append(d)
 
+    latest_scan = db.load_kv("latest_monthly_trend_scan") or {}
+    macro_regime = str(latest_scan.get("macro_regime") or cfg.portfolio_allocation.active_regime or "bull")
+    mkt_risk = latest_scan.get("market_risk") or {}
+    mkt_risk_level = str(mkt_risk.get("level") or "low")
+    max_exp = float(latest_scan.get("effective_max_exposure_pct") or cfg.risk_execution.max_total_exposure_pct or 0.70)
+
+    stock_cap = float(cfg.portfolio_allocation.stock_sleeve_cap_usd or (equity * 0.5))
+    etf_cap = float(cfg.portfolio_allocation.etf_sleeve_capital_usd or (equity * 0.5))
+    stock_pct_eq = round(stock_value / equity, 4) if equity > 0 else 0.0
+    etf_pct_eq = round(etf_value / equity, 4) if equity > 0 else 0.0
+    net_eq_exp = round((stock_value + etf_equity_value) / equity, 4) if equity > 0 else 0.0
+    total_exp_pct = round(total_holdings_value / equity, 4) if equity > 0 else 0.0
+
+    if stock_value > stock_cap * 1.05 or stock_pct_eq > max_exp:
+        stock_status, stock_label = "overweight", "偏高超配"
+        stock_hint = f"个股市值 ${stock_value:,.0f} 超出配额上限 (${stock_cap:,.0f})，注意控制回撤。"
+    elif macro_regime == "bear" and stock_pct_eq > 0.35:
+        stock_status, stock_label = "caution", "熊市偏重"
+        stock_hint = f"当前宏观偏弱({macro_regime.upper()})，个股占比 {stock_pct_eq:.1%} 偏高，建议收敛。"
+    elif stock_count == 0 and macro_regime == "bull" and mkt_risk_level == "low":
+        stock_status, stock_label = "underweight", "空仓偏轻"
+        stock_hint = "牛市低风险且个股仓位为 0，可从候选池优中选优建仓。"
+    elif stock_count == 0:
+        stock_status, stock_label = "appropriate", "轻仓观望"
+        stock_hint = "当前无个股持仓，资金保持灵活防守。"
+    else:
+        stock_status, stock_label = "appropriate", "仓位合适"
+        stock_hint = f"个股占总资金 {stock_pct_eq:.1%}（配额使用率 {(stock_value / max(stock_cap, 1.0)):.0%}），节奏稳健。"
+
+    if etf_value > etf_cap * 1.05:
+        etf_status, etf_label = "overweight", "偏高超配"
+        etf_hint = f"ETF 市值 ${etf_value:,.0f} 超出配额 (${etf_cap:,.0f})，可适当再平衡。"
+    elif etf_count == 0:
+        etf_status, etf_label = "underweight", "未配置底仓"
+        etf_hint = "ETF 仓位为 0，建议闲置资金配置 SGOV / 防守债减少现金拖累。"
+    elif macro_regime == "bear" and etf_equity_value > etf_value * 0.70:
+        etf_status, etf_label = "caution", "熊市权益ETF偏高"
+        etf_hint = "熊市期权益 ETF 占比过高，建议向防守债/SGOV 倾斜。"
+    else:
+        etf_status, etf_label = "appropriate", "配置合适"
+        etf_hint = (
+            f"权益 ETF ${etf_equity_value:,.0f} · 防守债/现金ETF ${etf_defensive_value:,.0f}，"
+            f"占总资金 {etf_pct_eq:.1%}，结构合理。"
+        )
+
+    cb_level = str(risk.circuit_breaker_level or "normal")
+    dd_abs = abs(float(risk.portfolio_drawdown_pct or 0.0))
+    if cb_level != "normal" or net_eq_exp > max_exp or (mkt_risk_level == "high" and net_eq_exp > 0.35):
+        ov_level, ov_label = "high", "高危警戒"
+    elif mkt_risk_level == "high" and net_eq_exp <= 0.35:
+        ov_level, ov_label = "moderate", "大盘高波·轻仓可控"
+    elif mkt_risk_level == "elevated" or net_eq_exp >= max_exp * 0.90 or dd_abs >= 0.05:
+        ov_level, ov_label = "elevated", "警戒升温"
+    elif net_eq_exp <= 0.35 and mkt_risk_level == "low":
+        ov_level, ov_label = "low", "低风险"
+    else:
+        ov_level, ov_label = "moderate", "稳健可控"
+
+    ov_summary = (
+        f"名义总仓位 {total_exp_pct:.1%}，剔除防守债/超短债后的真实权益风险暴露仅 {net_eq_exp:.1%}（上限 {max_exp:.0%}），"
+        f"可用现金 ${float(risk.cash or 0.0):,.0f}（{float(risk.cash_reserve_pct or 0.0):.1%}），"
+        f"外部大盘风险：{mkt_risk_level.upper()}，账户整体{ov_label}。"
+    )
+
+    dual_sleeve_summary = {
+        "total_equity": round(equity, 2),
+        "total_invested": round(total_holdings_value, 2),
+        "available_cash": round(float(risk.cash or 0.0), 2),
+        "cash_reserve_pct": round(float(risk.cash_reserve_pct or 0.0), 4),
+        "total_exposure_pct": total_exp_pct,
+        "net_equity_exposure_pct": net_eq_exp,
+        "effective_max_exposure_pct": max_exp,
+        "macro_regime": macro_regime,
+        "stock_sleeve": {
+            "market_value": round(stock_value, 2),
+            "cap_usd": round(stock_cap, 2),
+            "pct_of_equity": stock_pct_eq,
+            "cap_usage_pct": round(stock_value / max(stock_cap, 1.0), 4),
+            "count": stock_count,
+            "status": stock_status,
+            "status_label": stock_label,
+            "hint": stock_hint,
+        },
+        "etf_sleeve": {
+            "market_value": round(etf_value, 2),
+            "equity_etf_value": round(etf_equity_value, 2),
+            "defensive_etf_value": round(etf_defensive_value, 2),
+            "cap_usd": round(etf_cap, 2),
+            "pct_of_equity": etf_pct_eq,
+            "cap_usage_pct": round(etf_value / max(etf_cap, 1.0), 4),
+            "count": etf_count,
+            "status": etf_status,
+            "status_label": etf_label,
+            "hint": etf_hint,
+        },
+        "overall_risk": {
+            "level": ov_level,
+            "label": ov_label,
+            "market_risk_level": mkt_risk_level,
+            "circuit_breaker_level": cb_level,
+            "summary": ov_summary,
+        },
+    }
+
     return {
         "signals": db.list_signals(limit=50),
         "positions": enriched_positions,
         "orders": [o.model_dump() for o in broker.list_orders(limit=50)],
         "risk": risk.model_dump(),
+        "dual_sleeve_summary": dual_sleeve_summary,
         "last_lifecycle_check": db.load_kv("last_lifecycle_check"),
     }
 

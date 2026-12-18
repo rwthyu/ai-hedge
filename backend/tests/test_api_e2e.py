@@ -378,4 +378,35 @@ def test_monthly_trend_scan_and_sync_universe_e2e(tmp_path):
 
     wl_resp = client.get("/api/execution/watchlist")
     assert wl_resp.status_code == 200
-    assert any(s["id"] == sig["id"] and s["symbol"] == "LH" for s in wl_resp.json()["signals"])
+    wl_data = wl_resp.json()
+    assert any(s["id"] == sig["id"] and s["symbol"] == "LH" for s in wl_data["signals"])
+    assert "dual_sleeve_summary" in wl_data
+    ds = wl_data["dual_sleeve_summary"]
+    assert "stock_sleeve" in ds and "etf_sleeve" in ds and "overall_risk" in ds
+
+
+def test_watchlist_dual_sleeve_summary_separates_stock_and_defensive_etf(tmp_path):
+    app = create_app(
+        config_path=tmp_path / "strategy_config.yaml",
+        db_path=tmp_path / "test.db",
+        cache_dir=tmp_path / "cache",
+        data_mode="synthetic",
+        custom_indicators_dir=tmp_path / "custom_inds",
+    )
+    client = TestClient(app)
+
+    risk_cfg = app.state.config_manager.load().risk_execution
+    app.state.broker.submit_entry_order("META", "stock", 20, 520.0, 480.0, risk_cfg)
+    app.state.broker.submit_entry_order("IEF", "etf", 100, 92.0, 88.0, risk_cfg)
+
+    wl_resp = client.get("/api/execution/watchlist")
+    assert wl_resp.status_code == 200
+    data = wl_resp.json()
+    ds = data["dual_sleeve_summary"]
+    assert ds["stock_sleeve"]["count"] == 1
+    assert ds["stock_sleeve"]["market_value"] == 10400.0
+    assert ds["etf_sleeve"]["count"] == 1
+    assert ds["etf_sleeve"]["defensive_etf_value"] == 9200.0
+    assert ds["etf_sleeve"]["equity_etf_value"] == 0.0
+    assert ds["net_equity_exposure_pct"] < ds["total_exposure_pct"]
+    assert ds["overall_risk"]["level"] in {"low", "moderate", "elevated", "high"}

@@ -4,6 +4,9 @@ import {
   ResponsiveContainer,
   AreaChart,
   Area,
+  PieChart,
+  Pie,
+  Cell,
   XAxis,
   YAxis,
   Tooltip,
@@ -154,6 +157,160 @@ export const OverviewPage: React.FC<Props> = ({
           </div>
         </div>
       </div>
+
+      {watchlist?.dual_sleeve_summary && (() => {
+        const ds = watchlist.dual_sleeve_summary;
+        const st = ds.stock_sleeve || {};
+        const etf = ds.etf_sleeve || {};
+        const ov = ds.overall_risk || {};
+        const badgeForStatus = (s: string) =>
+          s === 'appropriate' ? 'badge-green' : s === 'overweight' || s === 'high' ? 'badge-red' : 'badge-amber';
+        const riskBadge =
+          ov.level === 'low' || ov.level === 'moderate'
+            ? 'badge-green'
+            : ov.level === 'high'
+              ? 'badge-red'
+              : 'badge-amber';
+        const pieSlices = [
+          { name: '个股波段仓', value: Math.max(0, st.market_value ?? 0), color: '#3b82f6' },
+          { name: '权益宽基 ETF', value: Math.max(0, etf.equity_etf_value ?? 0), color: '#f59e0b' },
+          { name: '防守债/现金 ETF', value: Math.max(0, etf.defensive_etf_value ?? 0), color: '#10b981' },
+          { name: '可用现金', value: Math.max(0, ds.available_cash ?? 0), color: '#334155' },
+        ].filter((s) => s.value > 0);
+        const totalEq = Math.max(1, ds.total_equity ?? 1);
+        const riskColor =
+          ov.level === 'low' || ov.level === 'moderate'
+            ? '#10b981'
+            : ov.level === 'high'
+              ? '#ef4444'
+              : '#f59e0b';
+        return (
+          <div className="card" style={{ padding: '16px 20px' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, flexWrap: 'wrap', gap: 8 }}>
+              <div>
+                <h2 style={{ margin: 0 }}>总资金分布 · 股票 / ETF 双仓比例与风险暴露</h2>
+                <div className="metric-label" style={{ marginTop: 2 }}>{ov.summary}</div>
+              </div>
+              <span className={`badge ${riskBadge}`}>整体风险：{ov.label || '稳健可控'}</span>
+            </div>
+
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'minmax(230px, 270px) 1fr',
+                gap: 20,
+                alignItems: 'center',
+              }}
+            >
+              {/* Donut Chart with Center Risk Exposure */}
+              <div style={{ position: 'relative', width: '100%', height: 220 }}>
+                <ResponsiveContainer width="100%" height="100%">
+                  <PieChart>
+                    <Pie
+                      data={pieSlices}
+                      dataKey="value"
+                      nameKey="name"
+                      cx="50%"
+                      cy="50%"
+                      innerRadius={64}
+                      outerRadius={92}
+                      paddingAngle={2}
+                      stroke="none"
+                    >
+                      {pieSlices.map((entry) => (
+                        <Cell key={entry.name} fill={entry.color} />
+                      ))}
+                    </Pie>
+                    <Tooltip
+                      formatter={(val: any, name: any) => [
+                        `$${Number(val).toLocaleString()} (${((Number(val) / totalEq) * 100).toFixed(1)}%)`,
+                        name,
+                      ]}
+                      contentStyle={{
+                        background: '#0f172a',
+                        border: '1px solid #334155',
+                        borderRadius: 8,
+                        fontSize: 12,
+                      }}
+                    />
+                  </PieChart>
+                </ResponsiveContainer>
+                <div
+                  style={{
+                    position: 'absolute',
+                    inset: 0,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    pointerEvents: 'none',
+                  }}
+                >
+                  <div className="metric-label" style={{ fontSize: 11 }}>净权益风险暴露</div>
+                  <div style={{ fontSize: 24, fontWeight: 700, color: riskColor, lineHeight: 1.15 }}>
+                    {((ds.net_equity_exposure_pct ?? 0) * 100).toFixed(1)}%
+                  </div>
+                  <div className="metric-label" style={{ fontSize: 11, marginTop: 2 }}>
+                    上限 {((ds.effective_max_exposure_pct ?? 0.7) * 100).toFixed(0)}%
+                  </div>
+                </div>
+              </div>
+
+              {/* Right: Total + Stock Sleeve + ETF Sleeve */}
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 12 }}>
+                <div style={{ padding: '12px 14px', borderRadius: 10, background: 'var(--bg-elevated)', border: '1px solid var(--border)' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <span className="metric-label">总资金与现金储备</span>
+                    <span className="badge badge-blue">名义仓位 {((ds.total_exposure_pct ?? 0) * 100).toFixed(1)}%</span>
+                  </div>
+                  <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}>
+                    ${(ds.total_equity ?? 0).toLocaleString()}
+                  </div>
+                  <div className="metric-label" style={{ marginTop: 4, fontSize: 12 }}>
+                    总持仓 <b>${(ds.total_invested ?? 0).toLocaleString()}</b> · 可用现金 <b>${(ds.available_cash ?? 0).toLocaleString()}</b> ({((ds.cash_reserve_pct ?? 0) * 100).toFixed(1)}%)
+                  </div>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 8, fontSize: 11 }}>
+                    {pieSlices.map((s) => (
+                      <span key={s.name} style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                        <span style={{ width: 8, height: 8, borderRadius: '50%', background: s.color, display: 'inline-block' }} />
+                        {s.name} {((s.value / totalEq) * 100).toFixed(1)}%
+                      </span>
+                    ))}
+                  </div>
+                </div>
+
+                <div style={{ padding: '12px 14px', borderRadius: 10, background: 'var(--bg-elevated)', border: '1px solid var(--border)' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <span className="metric-label">个股波段仓 ({st.count ?? 0} 只)</span>
+                    <span className={`badge ${badgeForStatus(st.status)}`}>{st.status_label || '仓位合适'}</span>
+                  </div>
+                  <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4, color: '#60a5fa' }}>
+                    ${(st.market_value ?? 0).toLocaleString()}
+                  </div>
+                  <div className="metric-label" style={{ marginTop: 4, fontSize: 12 }}>
+                    占总资金 <b>{((st.pct_of_equity ?? 0) * 100).toFixed(1)}%</b> · 配额 ${(st.cap_usd ?? 0).toLocaleString()}（用 {((st.cap_usage_pct ?? 0) * 100).toFixed(0)}%）
+                  </div>
+                  <div className="metric-label" style={{ marginTop: 4, fontSize: 11.5 }}>{st.hint}</div>
+                </div>
+
+                <div style={{ padding: '12px 14px', borderRadius: 10, background: 'var(--bg-elevated)', border: '1px solid var(--border)' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <span className="metric-label">ETF 配置仓 ({etf.count ?? 0} 只)</span>
+                    <span className={`badge ${badgeForStatus(etf.status)}`}>{etf.status_label || '配置合适'}</span>
+                  </div>
+                  <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4, color: '#34d399' }}>
+                    ${(etf.market_value ?? 0).toLocaleString()}
+                  </div>
+                  <div className="metric-label" style={{ marginTop: 4, fontSize: 12 }}>
+                    占总资金 <b>{((etf.pct_of_equity ?? 0) * 100).toFixed(1)}%</b> · 权益 ${(etf.equity_etf_value ?? 0).toLocaleString()} / 防守 ${(etf.defensive_etf_value ?? 0).toLocaleString()}
+                  </div>
+                  <div className="metric-label" style={{ marginTop: 4, fontSize: 11.5 }}>{etf.hint}</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       <div className="card">
         <h2>当日信号漏斗 (点击数字 &gt; 0 的卡片可快速定位对应股票)</h2>
@@ -360,6 +517,18 @@ export const OverviewPage: React.FC<Props> = ({
                         >
                           <td>
                             <b>{p.symbol}</b>{' '}
+                            <span
+                              className={`badge ${
+                                p.asset_class === 'etf'
+                                  ? p.etf_bucket === 'defensive'
+                                    ? 'badge-green'
+                                    : 'badge-amber'
+                                  : 'badge-blue'
+                              }`}
+                              style={{ fontSize: 10 }}
+                            >
+                              {p.asset_class === 'etf' ? (p.etf_bucket === 'defensive' ? '防守ETF' : '权益ETF') : '个股'}
+                            </span>{' '}
                             <span className="badge badge-blue">{p.stage}</span>
                           </td>
                           <td>
