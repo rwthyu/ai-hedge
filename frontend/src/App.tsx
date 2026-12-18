@@ -310,7 +310,7 @@ export const App: React.FC = () => {
           <Filter size={16} /> 候选股票池
         </button>
         <button className={`nav-btn ${tab === 'config' ? 'active' : ''}`} onClick={() => handleSelectTab('config')}>
-          <Sliders size={16} /> 选股条件与动态规则
+          <Sliders size={16} /> 风控门禁与持仓规则
         </button>
         <button className={`nav-btn ${tab === 'pattern' ? 'active' : ''}`} onClick={() => handleSelectTab('pattern')}>
           <LineChart size={16} /> 相似 K 线实验室
@@ -365,6 +365,7 @@ export const App: React.FC = () => {
             onSave={handleSaveConfig}
             onScan={handleScan}
             onBacktest={handleBacktest}
+            onOpenCandidates={() => handleNavigate('candidates')}
           />
         )}
         {tab === 'pattern' && (

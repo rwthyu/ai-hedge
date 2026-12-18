@@ -88,7 +88,51 @@ export const CandidatePoolPage: React.FC<Props> = ({
   const [minEvent, setMinEvent] = useState<number>(-0.5);
   const [minRisk, setMinRisk] = useState<number>(0.0);
   const [minComposite, setMinComposite] = useState<number>(1.5);
-  const [excludeVetoed, setExcludeVetoed] = useState<boolean>(true);
+  const [excludeVetoed, setExcludeVetoed] = useState<boolean>(false);
+
+  const [trackDraft, setTrackDraft] = useState({
+    enabled_tracks: config?.champion_tracks?.enabled_tracks ?? (['Base', 'B1', 'O1'] as ('Base' | 'B1' | 'O1')[]),
+    enforce_macro_track_gating: config?.champion_tracks?.enforce_macro_track_gating ?? true,
+    macro_macd_timeframe: config?.champion_tracks?.macro_macd_timeframe ?? ('monthly' as 'monthly' | 'weekly'),
+    min_pattern_winrate_score: config?.champion_tracks?.min_pattern_winrate_score ?? 0,
+  });
+
+  useEffect(() => {
+    if (config?.champion_tracks) {
+      setTrackDraft({
+        enabled_tracks: config.champion_tracks.enabled_tracks ?? ['Base', 'B1', 'O1'],
+        enforce_macro_track_gating: config.champion_tracks.enforce_macro_track_gating ?? true,
+        macro_macd_timeframe: config.champion_tracks.macro_macd_timeframe ?? 'monthly',
+        min_pattern_winrate_score: config.champion_tracks.min_pattern_winrate_score ?? 0,
+      });
+    }
+  }, [config]);
+
+  const handleSaveLabConfig = async () => {
+    if (!config) return;
+    setScreening(true);
+    try {
+      await onSaveConfig({
+        ...config,
+        champion_tracks: trackDraft,
+        liquidity_filters: {
+          ...config.liquidity_filters,
+          min_market_cap_usd: minCapYi * 1e8,
+          min_avg_dollar_volume_usd: minDollarVolM * 1e6,
+          include_etfs: includeEtfs,
+        },
+        indicator_filters: {
+          ...config.indicator_filters,
+          require_above_ema50: requireAboveEma50,
+        },
+      });
+      setMsg('已将当前选股条件（三轨买点 / 大周期 MACD / 相似胜率门槛 / 流动性）保存为全局默认配置！');
+    } catch (e: any) {
+      setMsg(`保存选股条件失败：${e.message}`);
+    } finally {
+      setScreening(false);
+    }
+  };
 
   const [screening, setScreening] = useState<boolean>(false);
   const [screenResult, setScreenResult] = useState<any>(null);
@@ -1173,6 +1217,103 @@ export const CandidatePoolPage: React.FC<Props> = ({
             </div>
           )}
 
+          {/* Champion Screening Defaults synced with strategy_config */}
+          <div className="card" style={{ borderColor: 'rgba(16,185,129,0.4)' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, marginBottom: 10 }}>
+              <div>
+                <h2 style={{ margin: '0 0 4px' }}>0. 全局默认选股条件（选股阶段动态从宽，入队时由风控把门）</h2>
+                <div className="metric-label">
+                  配置三轨买点组合、月线/周线 MACD 大周期与相似 K 线胜率门槛；点击右侧按钮保存为全局默认
+                </div>
+              </div>
+              <button className="btn btn-primary" disabled={screening || !config} onClick={handleSaveLabConfig}>
+                保存为默认选股条件
+              </button>
+            </div>
+
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center', marginBottom: 12 }}>
+              {(
+                [
+                  { id: 'Base', label: 'Base 轨 · 金叉 & 回踩' },
+                  { id: 'B1', label: 'B1 轨 · 布林收口突破' },
+                  { id: 'O1', label: 'O1 轨 · OBOS 超卖反弹' },
+                ] as const
+              ).map((item) => {
+                const active = trackDraft.enabled_tracks.includes(item.id);
+                return (
+                  <label
+                    key={item.id}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 6,
+                      padding: '5px 10px',
+                      borderRadius: 8,
+                      cursor: 'pointer',
+                      fontSize: 12.5,
+                      background: active ? 'rgba(16,185,129,0.16)' : 'var(--bg-elevated)',
+                      border: `1px solid ${active ? '#10b981' : 'var(--border)'}`,
+                    }}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={active}
+                      onChange={() => {
+                        const next = active
+                          ? trackDraft.enabled_tracks.filter((t) => t !== item.id)
+                          : [...trackDraft.enabled_tracks, item.id];
+                        if (next.length > 0) setTrackDraft({ ...trackDraft, enabled_tracks: next });
+                      }}
+                    />
+                    <b>{item.id}</b>
+                    <span className="metric-label" style={{ fontSize: 11.5 }}>{item.label.split(' · ')[1]}</span>
+                  </label>
+                );
+              })}
+            </div>
+
+            <div className="form-grid">
+              <div className="field">
+                <label>大周期 MACD 趋势过滤器</label>
+                <select
+                  value={trackDraft.macro_macd_timeframe}
+                  onChange={(e) =>
+                    setTrackDraft({ ...trackDraft, macro_macd_timeframe: e.target.value as 'monthly' | 'weekly' })
+                  }
+                >
+                  <option value="monthly">月线 MACD（高胜率稳健）</option>
+                  <option value="weekly">周线 MACD（更早启动/低回撤）</option>
+                </select>
+              </div>
+              <div className="field">
+                <label>相似 K 线胜率评分门槛 (0–100)</label>
+                <select
+                  value={String(trackDraft.min_pattern_winrate_score)}
+                  onChange={(e) =>
+                    setTrackDraft({ ...trackDraft, min_pattern_winrate_score: Number(e.target.value) })
+                  }
+                >
+                  <option value="0">0 分（宽松：仅打分不拦截）</option>
+                  <option value="45">45 分（B级及以上）</option>
+                  <option value="60">60 分（A级及以上）</option>
+                  <option value="75">75 分（仅 S级）</option>
+                </select>
+              </div>
+              <div className="field">
+                <label>宏观 3 档轨道门禁</label>
+                <select
+                  value={String(trackDraft.enforce_macro_track_gating)}
+                  onChange={(e) =>
+                    setTrackDraft({ ...trackDraft, enforce_macro_track_gating: e.target.value === 'true' })
+                  }
+                >
+                  <option value="true">开启（推荐：自动防熊市追高）</option>
+                  <option value="false">关闭（宽松自由组合）</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
           {/* Combinatorial Screener Controls */}
           <div className="card">
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, marginBottom: 12 }}>
@@ -1223,7 +1364,7 @@ export const CandidatePoolPage: React.FC<Props> = ({
                 <input type="checkbox" checked={requirePatternPass} onChange={(e) => setRequirePatternPass(e.target.checked)} /> 历史相似 K 线胜率达标 (硬门禁)
               </label>
               <label style={{ cursor: 'pointer' }}>
-                <input type="checkbox" checked={excludeVetoed} onChange={(e) => setExcludeVetoed(e.target.checked)} /> 排除风控一票否决标的 (财报/高波动拦截)
+                <input type="checkbox" checked={excludeVetoed} onChange={(e) => setExcludeVetoed(e.target.checked)} /> 排除风控一票否决标的（选股阶段建议关闭，留到送入执行队列时把门）
               </label>
             </div>
 
