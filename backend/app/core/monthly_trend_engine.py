@@ -454,6 +454,283 @@ def classify_macro_regime(
     }
 
 
+def compute_sensitive_market_risk(
+    spy_df: pd.DataFrame,
+    vix_df: pd.DataFrame | None,
+    df_map: dict[str, pd.DataFrame],
+) -> dict[str, Any]:
+    """Compute sensitive market-level early warning indicators (VIX, EMA20, 20d DD, distribution days, breadth)."""
+    close = spy_df["close"].astype(float)
+    vol = spy_df["volume"].astype(float) if "volume" in spy_df.columns else pd.Series(0.0, index=spy_df.index)
+    spy_last = float(close.iloc[-1])
+    ema20 = float(close.ewm(span=20, adjust=False).mean().iloc[-1])
+    spy_below_ema20 = bool(spy_last < ema20)
+    spy_ret_5d = float(spy_last / float(close.iloc[-6]) - 1.0) if len(close) >= 6 else 0.0
+    high20 = float(close.tail(20).max()) if len(close) > 0 else spy_last
+    spy_dd_20d = float(spy_last / max(high20, 1e-6) - 1.0)
+
+    # Distribution days in last 10 sessions: daily_ret <= -0.5% on higher volume
+    dist_days = 0
+    if len(close) >= 11 and len(vol) >= 11:
+        rets = close.pct_change()
+        prev_v = vol.shift(1)
+        tail_ret = rets.iloc[-10:]
+        tail_vol = vol.iloc[-10:]
+        tail_prev_vol = prev_v.iloc[-10:]
+        dist_days = int(((tail_ret <= -0.005) & (tail_vol > tail_prev_vol)).sum())
+
+    vix_close: float | None = None
+    vix_5d_chg: float | None = None
+    if vix_df is not None and len(vix_df) >= 2:
+        vc = vix_df["close"].astype(float).dropna()
+        if len(vc) >= 1:
+            vix_close = round(float(vc.iloc[-1]), 2)
+        if len(vc) >= 6 and float(vc.iloc[-6]) > 0:
+            vix_5d_chg = round(float(vc.iloc[-1]) / float(vc.iloc[-6]) - 1.0, 4)
+
+    above_20 = 0
+    above_50 = 0
+    sample_n = 0
+    for df in df_map.values():
+        if df is None or len(df) < 50:
+            continue
+        c = df["close"].astype(float)
+        lc = float(c.iloc[-1])
+        m20 = float(c.rolling(20).mean().iloc[-1])
+        m50 = float(c.rolling(50).mean().iloc[-1])
+        sample_n += 1
+        if lc > m20:
+            above_20 += 1
+        if lc > m50:
+            above_50 += 1
+
+    breadth_20 = round(above_20 / sample_n, 4) if sample_n > 0 else 1.0
+    breadth_50 = round(above_50 / sample_n, 4) if sample_n > 0 else 1.0
+
+    alerts: list[str] = []
+    high_cnt = 0
+    warn_cnt = 0
+
+    if vix_close is not None:
+        if vix_close >= 25.0:
+            alerts.append(f"VIX恐慌高位({vix_close:.1f})")
+            high_cnt += 1
+        elif vix_close >= 20.0:
+            alerts.append(f"VIX升温({vix_close:.1f})")
+            warn_cnt += 1
+    if vix_5d_chg is not None and vix_5d_chg >= 0.25:
+        alerts.append(f"VIX 5日飙升 +{vix_5d_chg * 100:.0f}%")
+        high_cnt += 1
+
+    if spy_dd_20d <= -0.07:
+        alerts.append(f"SPY 20日回撤 {spy_dd_20d * 100:.1f}%")
+        high_cnt += 1
+    elif spy_dd_20d <= -0.04:
+        alerts.append(f"SPY 20日回撤 {spy_dd_20d * 100:.1f}%")
+        warn_cnt += 1
+
+    if spy_below_ema20 and spy_ret_5d <= -0.03:
+        alerts.append(f"SPY破EMA20且5日急跌 {spy_ret_5d * 100:.1f}%")
+        warn_cnt += 1
+
+    if dist_days >= 4:
+        alerts.append(f"10日内出现{dist_days}个放量派发日")
+        high_cnt += 1
+    elif dist_days >= 3:
+        alerts.append(f"10日内出现{dist_days}个放量派发日")
+        warn_cnt += 1
+
+    if sample_n >= 10:
+        if breadth_20 < 0.40:
+            alerts.append(f"市场MA20宽度偏弱({breadth_20:.0%})")
+            warn_cnt += 1
+        if breadth_50 < 0.45:
+            alerts.append(f"市场MA50宽度偏弱({breadth_50:.0%})")
+            warn_cnt += 1
+
+    level = "high" if (high_cnt >= 1 or warn_cnt >= 3) else ("elevated" if warn_cnt >= 1 else "low")
+    return {
+        "level": level,
+        "alerts": alerts,
+        "vix_close": vix_close,
+        "vix_5d_chg_pct": vix_5d_chg,
+        "spy_below_ema20": spy_below_ema20,
+        "spy_ret_5d": round(spy_ret_5d, 4),
+        "spy_dd_20d": round(spy_dd_20d, 4),
+        "distribution_days_10d": dist_days,
+        "breadth_above_ma20_pct": breadth_20,
+        "breadth_above_ma50_pct": breadth_50,
+        "breadth_sample_size": sample_n,
+    }
+
+
+def resolve_dynamic_exposure_cap(
+    macro_regime: str,
+    market_risk_level: str,
+    base_cap: float = 0.70,
+    bull_cap: float = 0.90,
+) -> float:
+    """Relax exposure up to 90% in strict bull + low risk; throttle back to 70% or 50% on sensitive risk."""
+    if macro_regime == "bull":
+        if market_risk_level == "low":
+            return round(max(base_cap, bull_cap), 2)
+        if market_risk_level == "elevated":
+            return round(base_cap, 2)
+        return round(min(base_cap, 0.50), 2)
+    if macro_regime == "neutral":
+        return round(min(base_cap, 0.50) if market_risk_level == "high" else base_cap, 2)
+    return round(min(base_cap, 0.50), 2)
+
+
+def compute_sector_risk_map(
+    df_map: dict[str, pd.DataFrame],
+    constituents: dict[str, dict[str, Any]],
+    spy_ret_5d: float,
+    open_positions: list[Any] | None = None,
+) -> dict[str, Any]:
+    """Aggregate 5d relative strength, MA20 breadth, and portfolio concentration by GICS sector."""
+    buckets: dict[str, list[tuple[float, bool]]] = {}
+    for sym, df in df_map.items():
+        if df is None or len(df) < 20:
+            continue
+        sec = str((constituents.get(sym) or {}).get("sector") or "Other").strip() or "Other"
+        c = df["close"].astype(float)
+        lc = float(c.iloc[-1])
+        ret5 = float(lc / float(c.iloc[-6]) - 1.0) if len(c) >= 6 and float(c.iloc[-6]) > 0 else 0.0
+        ma20 = float(c.rolling(20).mean().iloc[-1])
+        buckets.setdefault(sec, []).append((ret5, lc > ma20))
+
+    sectors: dict[str, dict[str, Any]] = {}
+    weak_sectors: list[str] = []
+    alerts: list[str] = []
+
+    for sec, rows in sorted(buckets.items()):
+        if len(rows) < 2:
+            continue
+        avg_ret5 = float(np.mean([r[0] for r in rows]))
+        rs5 = avg_ret5 - spy_ret_5d
+        breadth20 = float(np.mean([1.0 if r[1] else 0.0 for r in rows]))
+        is_weak = (rs5 < -0.025) or (breadth20 < 0.40)
+        sectors[sec] = {
+            "count": len(rows),
+            "avg_ret_5d": round(avg_ret5, 4),
+            "rs_5d_vs_spy": round(rs5, 4),
+            "breadth_ma20_pct": round(breadth20, 4),
+            "is_weak": is_weak,
+        }
+        if is_weak:
+            weak_sectors.append(sec)
+            alerts.append(f"行业转弱: {sec} (5日超额 {rs5 * 100:+.1f}% · MA20宽度 {breadth20:.0%})")
+
+    concentrated_sectors: list[str] = []
+    if open_positions:
+        total_val = sum(float(getattr(p, "qty", 0) * getattr(p, "current_price", 0)) for p in open_positions)
+        sec_counts: dict[str, int] = {}
+        sec_vals: dict[str, float] = {}
+        for p in open_positions:
+            psym = str(getattr(p, "symbol", "")).upper()
+            psec = str((constituents.get(psym) or {}).get("sector") or "Other").strip() or "Other"
+            sec_counts[psec] = sec_counts.get(psec, 0) + 1
+            sec_vals[psec] = sec_vals.get(psec, 0.0) + float(getattr(p, "qty", 0) * getattr(p, "current_price", 0))
+        for sec, cnt in sec_counts.items():
+            wt = sec_vals[sec] / total_val if total_val > 0 else 0.0
+            if cnt >= 2 or wt >= 0.35:
+                concentrated_sectors.append(sec)
+                alerts.append(f"持仓行业集中: {sec} ({cnt}只 · 占比 {wt:.0%})")
+
+    return {
+        "sectors": sectors,
+        "weak_sectors": weak_sectors,
+        "concentrated_sectors": concentrated_sectors,
+        "alerts": alerts,
+    }
+
+
+def compute_stock_risk_alerts(
+    df: pd.DataFrame,
+    spy_ret_20d: float,
+    days_to_earnings: int | None = None,
+    sector_info: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Compute sensitive stock-level risk alerts (distribution bar, ATR spike, overheat, RS fade, earnings)."""
+    if df is None or len(df) < 25:
+        return {"level": "low", "alerts": [], "atr_pct": 0.0, "ret_5d_pct": 0.0, "rs_20d_pct": 0.0}
+
+    close = df["close"].astype(float)
+    open_s = df["open"].astype(float)
+    high = df["high"].astype(float)
+    low = df["low"].astype(float)
+    vol = df["volume"].astype(float)
+
+    lc = float(close.iloc[-1])
+    lo = float(open_s.iloc[-1])
+    lh = float(high.iloc[-1])
+    ll = float(low.iloc[-1])
+
+    ma20 = float(close.rolling(20).mean().iloc[-1])
+    dist20 = lc / max(ma20, 1e-6) - 1.0
+    vol_ma20 = float(vol.tail(20).mean())
+    vol_ratio = float(vol.iloc[-1]) / max(vol_ma20, 1.0)
+
+    tr = pd.concat(
+        [high - low, (high - close.shift(1)).abs(), (low - close.shift(1)).abs()],
+        axis=1,
+    ).max(axis=1)
+    atr14 = float(tr.ewm(alpha=1.0 / 14.0, min_periods=1, adjust=False).mean().iloc[-1])
+    atr5 = float(tr.tail(5).mean())
+    atr20 = float(tr.tail(20).mean())
+    atr_pct = atr14 / max(lc, 1e-6)
+
+    delta = close.diff()
+    rs_g = delta.clip(lower=0.0).ewm(alpha=1.0 / 14.0, adjust=False).mean()
+    rs_l = (-delta).clip(lower=0.0).ewm(alpha=1.0 / 14.0, adjust=False).mean().replace(0.0, np.nan)
+    rsi14 = float((100.0 - 100.0 / (1.0 + rs_g / rs_l)).fillna(50.0).iloc[-1])
+
+    ret_5d = float(lc / float(close.iloc[-6]) - 1.0) if len(close) >= 6 else 0.0
+    ret_20d = float(lc / float(close.iloc[-21]) - 1.0) if len(close) >= 21 else 0.0
+    rs_20d = ret_20d - spy_ret_20d
+
+    alerts: list[str] = []
+    high_cnt = 0
+    warn_cnt = 0
+
+    bar_pos = (lc - ll) / max(lh - ll, 1e-6)
+    if vol_ratio >= 1.8 and (lc < lo or bar_pos < 0.5):
+        alerts.append("放量滞涨/派发")
+        warn_cnt += 1
+    if atr_pct > 0.04:
+        alerts.append(f"高波动(ATR {atr_pct * 100:.1f}%)")
+        warn_cnt += 1
+    if atr20 > 0 and (atr5 / atr20) >= 1.30:
+        alerts.append("短期波动骤增")
+        warn_cnt += 1
+    if dist20 > 0.08 or rsi14 >= 75.0 or ret_5d >= 0.12:
+        alerts.append("短线过热")
+        warn_cnt += 1
+    if rs_20d < -0.05:
+        alerts.append("20日相对大盘失速")
+        warn_cnt += 1
+    if days_to_earnings is not None:
+        if days_to_earnings <= 3:
+            alerts.append("财报≤3天禁开仓")
+            high_cnt += 1
+        elif days_to_earnings <= 7:
+            alerts.append(f"临近财报({days_to_earnings}天)")
+            warn_cnt += 1
+    if sector_info and sector_info.get("is_weak"):
+        alerts.append("所属行业转弱")
+        warn_cnt += 1
+
+    level = "high" if (high_cnt >= 1 or warn_cnt >= 3) else ("elevated" if warn_cnt >= 1 else "low")
+    return {
+        "level": level,
+        "alerts": alerts,
+        "atr_pct": round(atr_pct, 4),
+        "ret_5d_pct": round(ret_5d, 4),
+        "rs_20d_pct": round(rs_20d, 4),
+    }
+
+
 async def scan_sp500_ndx100_monthly_trend(
     loader: MarketDataLoader,
     council: AgentCouncil,
@@ -483,6 +760,8 @@ async def scan_sp500_ndx100_monthly_trend(
     spy_ma50 = float(spy_close.rolling(50, min_periods=1).mean().iloc[-1])
     spy_ma200 = float(spy_close.rolling(200, min_periods=1).mean().iloc[-1])
     spy_above_ma200 = bool(spy_last > spy_ma200)
+    spy_ret_5d = float(spy_last / float(spy_close.iloc[-6]) - 1.0) if len(spy_close) >= 6 else 0.0
+    spy_ret_20d = float(spy_last / float(spy_close.iloc[-21]) - 1.0) if len(spy_close) >= 21 else 0.0
     spy_ret_126 = float(spy_last / float(spy_close.iloc[-127]) - 1.0) if len(spy_close) > 127 else 0.0
 
     macro = classify_macro_regime(spy_last, spy_ma50, spy_ma200)
@@ -530,6 +809,26 @@ async def scan_sp500_ndx100_monthly_trend(
                         df_map[sym] = norm
                 except Exception:
                     continue
+
+    vix_df: pd.DataFrame | None = None
+    if loader.mode != "synthetic":
+        try:
+            vix_df = loader.load_daily_ohlcv("^VIX", years=1, allow_stale=True)
+        except Exception:
+            vix_df = None
+
+    market_risk = compute_sensitive_market_risk(spy_df, vix_df, df_map)
+    open_positions = broker.list_positions()
+    sector_risk = compute_sector_risk_map(df_map, constituents, spy_ret_5d, open_positions)
+    effective_max_exposure_pct = resolve_dynamic_exposure_cap(
+        macro_regime=macro_regime,
+        market_risk_level=market_risk["level"],
+        base_cap=cfg.risk_execution.max_total_exposure_pct,
+        bull_cap=0.90,
+    )
+    effective_risk_cfg = cfg.risk_execution.model_copy(
+        update={"max_total_exposure_pct": effective_max_exposure_pct}
+    )
 
     raw_pool: dict[str, tuple[dict[str, Any], pd.DataFrame]] = {}
     raw_matches: list[tuple[dict[str, Any], pd.DataFrame]] = []
@@ -685,6 +984,14 @@ async def scan_sp500_ndx100_monthly_trend(
         p_item["agent_veto_reason"] = ev["veto_reason"]
         p_item["agent_gate_passed"] = ev["gate_passed"]
         p_item["agent_scores"] = ev["agent_scores"]
+        p_sec = str(p_item.get("sector") or "Other")
+        p_meta = loader.get_cached_metadata_fast(sym)
+        p_item["stock_risk"] = compute_stock_risk_alerts(
+            df,
+            spy_ret_20d=spy_ret_20d,
+            days_to_earnings=p_meta.days_to_earnings if p_meta else None,
+            sector_info=sector_risk["sectors"].get(p_sec),
+        )
         m_cand = match_by_sym.get(sym)
         if m_cand is not None:
             p_item["timing_status"] = m_cand["signal_group"]
@@ -728,8 +1035,8 @@ async def scan_sp500_ndx100_monthly_trend(
         )
     )
 
-    risk_status = broker.get_risk_status(cfg.risk_execution)
-    current_invested = sum(p.qty * p.current_price for p in broker.list_positions())
+    risk_status = broker.get_risk_status(effective_risk_cfg)
+    current_invested = sum(p.qty * p.current_price for p in open_positions)
 
     final_items: list[dict[str, Any]] = []
     for idx, (cand, df) in enumerate(filtered_matches):
@@ -750,11 +1057,20 @@ async def scan_sp500_ndx100_monthly_trend(
             cand["agent_scores"] = {}
             cand["agent_verdicts"] = []
 
+        c_sec = str(cand.get("sector") or "Other")
+        c_meta = loader.get_cached_metadata_fast(sym)
+        cand["stock_risk"] = compute_stock_risk_alerts(
+            df,
+            spy_ret_20d=spy_ret_20d,
+            days_to_earnings=c_meta.days_to_earnings if c_meta else None,
+            sector_info=sector_risk["sectors"].get(c_sec),
+        )
+
         base_shares, _, _ = calculate_position_size(
             equity=risk_status.equity,
             entry_price=cand["close"],
             initial_stop_price=cand["initial_stop_price"],
-            risk_cfg=cfg.risk_execution,
+            risk_cfg=effective_risk_cfg,
             current_invested_value=current_invested,
         )
         effective_scale = float(cand["size_scale"]) * regime_scale
@@ -769,6 +1085,33 @@ async def scan_sp500_ndx100_monthly_trend(
     buy_golden_cross = [x for x in final_items if x.get("signal_group") == "buy_golden_cross"]
     watch_overheated = [x for x in final_items if x.get("signal_group") == "watch_overheated"]
 
+    cur_exp_pct = round(current_invested / max(risk_status.equity, 1.0), 4)
+    deployable_usd = round(max(0.0, risk_status.equity * effective_max_exposure_pct - current_invested), 2)
+    idle_cash_usd = round(max(0.0, risk_status.equity - current_invested), 2)
+    if macro_regime == "bull" and market_risk["level"] == "low":
+        idle_guidance = (
+            f"严格牛市且大盘低风险：总仓位上限放宽至 {effective_max_exposure_pct:.0%}（剩余个股可配额度 ${deployable_usd:,.0f}），"
+            f"未配置资金建议停泊 SGOV 消除现金拖累。"
+        )
+    elif market_risk["level"] in ("elevated", "high"):
+        idle_guidance = (
+            f"敏感风险预警({market_risk['level'].upper()})：动态仓位上限已自动收紧至 {effective_max_exposure_pct:.0%}，"
+            f"超额闲置现金 (${idle_cash_usd:,.0f}) 建议停泊 SGOV 防御。"
+        )
+    else:
+        idle_guidance = (
+            f"当前宏观({macro_regime})仓位上限 {effective_max_exposure_pct:.0%}，闲置现金 ${idle_cash_usd:,.0f} 建议停泊 SGOV。"
+        )
+    idle_cash_summary = {
+        "equity": round(risk_status.equity, 2),
+        "invested_usd": round(current_invested, 2),
+        "current_exposure_pct": cur_exp_pct,
+        "effective_max_exposure_pct": effective_max_exposure_pct,
+        "deployable_stock_usd": deployable_usd,
+        "idle_cash_usd": idle_cash_usd,
+        "guidance": idle_guidance,
+    }
+
     payload = {
         "scanned_at": datetime.now(timezone.utc).isoformat(),
         "as_of_date": str(spy_df.index[-1])[:10] if len(spy_df) > 0 else "",
@@ -781,6 +1124,10 @@ async def scan_sp500_ndx100_monthly_trend(
         "m4_blocked_by_bear_market": m4_blocked_by_bear_market,
         "macro_regime": macro_regime,
         "regime_scale": regime_scale,
+        "effective_max_exposure_pct": effective_max_exposure_pct,
+        "market_risk": market_risk,
+        "sector_risk": sector_risk,
+        "idle_cash_summary": idle_cash_summary,
         "min_composite_score": min_composite_score,
         "spy_close": round(spy_last, 2),
         "spy_ma50": round(spy_ma50, 2),

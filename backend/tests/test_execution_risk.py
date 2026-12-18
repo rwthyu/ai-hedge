@@ -708,4 +708,59 @@ def test_strict_three_tier_macro_regime_classification():
     assert "0.5x" in bear["macro_warning"]
 
 
+def test_three_layer_sensitive_risk_and_dynamic_exposure_cap():
+    import numpy as np
+    import pandas as pd
+    from app.core.monthly_trend_engine import (
+        compute_sensitive_market_risk,
+        compute_stock_risk_alerts,
+        resolve_dynamic_exposure_cap,
+    )
+
+    assert resolve_dynamic_exposure_cap("bull", "low", base_cap=0.70, bull_cap=0.90) == 0.90
+    assert resolve_dynamic_exposure_cap("bull", "elevated", base_cap=0.70, bull_cap=0.90) == 0.70
+    assert resolve_dynamic_exposure_cap("bull", "high", base_cap=0.70, bull_cap=0.90) == 0.50
+    assert resolve_dynamic_exposure_cap("neutral", "low", base_cap=0.70, bull_cap=0.90) == 0.70
+    assert resolve_dynamic_exposure_cap("bear", "low", base_cap=0.70, bull_cap=0.90) == 0.50
+
+    idx = pd.date_range("2026-01-01", periods=60, freq="B")
+    spy_c = np.linspace(600.0, 595.0, 60)
+    spy_c[-10:] = np.linspace(595.0, 540.0, 10)  # >8% 20d drawdown
+    spy_v = np.full(60, 50_000_000.0)
+    spy_v[-10:] = np.linspace(55_000_000.0, 90_000_000.0, 10)  # rising volume on down days
+    spy_df = pd.DataFrame(
+        {"open": spy_c * 1.005, "high": spy_c * 1.01, "low": spy_c * 0.99, "close": spy_c, "volume": spy_v},
+        index=idx,
+    )
+    vix_c = np.full(60, 15.0)
+    vix_c[-5:] = [18.0, 20.0, 23.0, 26.0, 28.0]
+    vix_df = pd.DataFrame({"close": vix_c}, index=idx)
+
+    mkt_risk = compute_sensitive_market_risk(spy_df, vix_df, {})
+    assert mkt_risk["level"] == "high"
+    assert any("VIX" in a for a in mkt_risk["alerts"])
+    assert any("回撤" in a for a in mkt_risk["alerts"])
+
+    # Stock-level heavy-volume down day + imminent earnings
+    stk_c = np.full(30, 100.0)
+    stk_c[-1] = 98.0
+    stk_v = np.full(30, 1_000_000.0)
+    stk_v[-1] = 2_500_000.0
+    stk_df = pd.DataFrame(
+        {
+            "open": np.append(np.full(29, 100.0), 101.0),
+            "high": np.append(np.full(29, 101.0), 101.5),
+            "low": np.append(np.full(29, 99.0), 97.5),
+            "close": stk_c,
+            "volume": stk_v,
+        },
+        index=idx[-30:],
+    )
+    stk_risk = compute_stock_risk_alerts(stk_df, spy_ret_20d=0.0, days_to_earnings=2)
+    assert stk_risk["level"] == "high"
+    assert "放量滞涨/派发" in stk_risk["alerts"]
+    assert "财报≤3天禁开仓" in stk_risk["alerts"]
+
+
+
 

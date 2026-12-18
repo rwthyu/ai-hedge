@@ -331,9 +331,14 @@ def test_monthly_trend_scan_and_sync_universe_e2e(tmp_path):
         "m4_blocked_by_bear_market",
         "macro_regime",
         "regime_scale",
+        "effective_max_exposure_pct",
+        "market_risk",
+        "sector_risk",
+        "idle_cash_summary",
     ):
         assert key in sc
     assert sc["macro_regime"] in ("bull", "neutral", "bear")
+    assert sc["market_risk"]["level"] in ("low", "elevated", "high")
     assert data["universe_sync"] is not None
     assert data["universe_sync"]["total_stocks"] > 0
 

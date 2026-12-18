@@ -428,6 +428,19 @@ export const CandidatePoolPage: React.FC<Props> = ({
                     {m.regime_scale != null && m.regime_scale <= 0.5 && ' · 熊市半仓(0.5x)'}
                     {m.regime_scale != null && m.regime_scale > 0.5 && m.regime_scale < 1 && ' · 中性缩仓(0.75x)'}
                   </div>
+                  {(m.stock_risk?.alerts || []).length > 0 && (
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 3, marginTop: 3 }}>
+                      {m.stock_risk.alerts.slice(0, 3).map((al: string) => (
+                        <span
+                          key={al}
+                          className={`badge ${m.stock_risk.level === 'high' ? 'badge-red' : 'badge-amber'}`}
+                          style={{ fontSize: 10, padding: '1px 5px' }}
+                        >
+                          {al}
+                        </span>
+                      ))}
+                    </div>
+                  )}
                 </td>
                 <td>
                   <span className={`badge ${m.agent_gate_passed ? 'badge-green' : 'badge-amber'}`}>
@@ -596,8 +609,84 @@ export const CandidatePoolPage: React.FC<Props> = ({
             </div>
 
             {mtScan?.macro_warning && (
-              <div className="metric-label" style={{ color: '#fbbf24' }}>
+              <div className="metric-label" style={{ color: '#fbbf24', marginBottom: 8 }}>
                 ⚠️ {mtScan.macro_warning}
+              </div>
+            )}
+
+            {mtScan?.market_risk && (
+              <div
+                style={{
+                  padding: '8px 10px',
+                  borderRadius: 8,
+                  background: 'var(--bg-elevated)',
+                  border: '1px solid var(--border)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 6,
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                    <span
+                      className={`badge ${
+                        (mtScan.effective_max_exposure_pct ?? 0.7) >= 0.85
+                          ? 'badge-green'
+                          : (mtScan.effective_max_exposure_pct ?? 0.7) <= 0.5
+                            ? 'badge-red'
+                            : 'badge-amber'
+                      }`}
+                    >
+                      动态仓位上限: {((mtScan.effective_max_exposure_pct ?? 0.7) * 100).toFixed(0)}%
+                    </span>
+                    <span
+                      className={`badge ${
+                        mtScan.market_risk.level === 'low'
+                          ? 'badge-green'
+                          : mtScan.market_risk.level === 'high'
+                            ? 'badge-red'
+                            : 'badge-amber'
+                      }`}
+                    >
+                      大盘敏感风险:{' '}
+                      {mtScan.market_risk.level === 'low'
+                        ? '低风险'
+                        : mtScan.market_risk.level === 'high'
+                          ? '高危警报'
+                          : '警戒升温'}
+                    </span>
+                    <span className="metric-label" style={{ fontSize: 11.5 }}>
+                      {mtScan.market_risk.vix_close != null ? `VIX ${mtScan.market_risk.vix_close} · ` : ''}
+                      MA20宽度 {((mtScan.market_risk.breadth_above_ma20_pct ?? 1) * 100).toFixed(0)}% ·{' '}
+                      10日派发日 {mtScan.market_risk.distribution_days_10d ?? 0} 天 ·{' '}
+                      SPY 20日回撤 {((mtScan.market_risk.spy_dd_20d ?? 0) * 100).toFixed(1)}%
+                    </span>
+                  </div>
+                  {mtScan.idle_cash_summary?.guidance && (
+                    <span className="metric-label" style={{ fontSize: 11.5, color: '#93c5fd' }}>
+                      {mtScan.idle_cash_summary.guidance}
+                    </span>
+                  )}
+                </div>
+
+                {((mtScan.market_risk.alerts || []).length > 0 || (mtScan.sector_risk?.alerts || []).length > 0) && (
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
+                    {(mtScan.market_risk.alerts || []).map((al: string) => (
+                      <span
+                        key={`mkt-${al}`}
+                        className={`badge ${mtScan.market_risk.level === 'high' ? 'badge-red' : 'badge-amber'}`}
+                        style={{ fontSize: 11 }}
+                      >
+                        大盘: {al}
+                      </span>
+                    ))}
+                    {(mtScan.sector_risk?.alerts || []).slice(0, 5).map((al: string) => (
+                      <span key={`sec-${al}`} className="badge badge-amber" style={{ fontSize: 11 }}>
+                        {al}
+                      </span>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
           </div>

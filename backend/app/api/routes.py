@@ -1576,11 +1576,17 @@ def enqueue_monthly_trend_signal(symbol: str, request: Request):
 
     risk_status = broker.get_risk_status(cfg.risk_execution)
     current_invested = sum(p.qty * p.current_price for p in broker.list_positions())
+    effective_max_exp = float(
+        latest_scan.get("effective_max_exposure_pct") or cfg.risk_execution.max_total_exposure_pct
+    )
+    effective_risk_cfg = cfg.risk_execution.model_copy(
+        update={"max_total_exposure_pct": effective_max_exp}
+    )
     base_shares, _, _ = calculate_position_size(
         equity=risk_status.equity,
         entry_price=float(match["close"]),
         initial_stop_price=float(match["initial_stop_price"]),
-        risk_cfg=cfg.risk_execution,
+        risk_cfg=effective_risk_cfg,
         current_invested_value=current_invested,
     )
     scale = float(match.get("size_scale") or 0.5)
@@ -1607,6 +1613,8 @@ def enqueue_monthly_trend_signal(symbol: str, request: Request):
         regime_note = " · 中性震荡缩仓(0.75x)"
     else:
         regime_note = ""
+    stock_alerts = (match.get("stock_risk") or {}).get("alerts") or []
+    risk_note = f" · 风险提示: {'/'.join(stock_alerts[:2])}" if stock_alerts else ""
     sig = IntradaySignal(
         id=f"mt-{uuid.uuid4().hex[:10]}",
         run_id="monthly_trend",
@@ -1626,7 +1634,7 @@ def enqueue_monthly_trend_signal(symbol: str, request: Request):
         composite_score=float(match.get("agent_composite_score") or 0.0),
         win_rate_10d=0.0,
         status="pending_approval",
-        notes=f"{match.get('monthly_label')} + {signal_desc} · {match.get('tier_label')}{regime_note}",
+        notes=f"{match.get('monthly_label')} + {signal_desc} · {match.get('tier_label')}{regime_note}{risk_note}",
         strategy_style="monthly_macd_trend",
     )
     db.save_signal(sig.model_dump())
