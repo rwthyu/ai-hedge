@@ -681,3 +681,31 @@ def test_champion_overheated_delayed_pullback_and_bear_m4_block():
     assert any(s.get("text") == "回踩 B" for s in ov["signals"])
 
 
+def test_strict_three_tier_macro_regime_classification():
+    from app.core.monthly_trend_engine import classify_macro_regime
+
+    bull = classify_macro_regime(spy_close=600.0, spy_ma50=580.0, spy_ma200=540.0)
+    assert bull["regime"] == "bull"
+    assert bull["regime_scale"] == 1.0
+    assert bull["allow_m4"] is True
+    assert bull["macro_warning"] == ""
+
+    neutral_below_ma50 = classify_macro_regime(spy_close=560.0, spy_ma50=580.0, spy_ma200=540.0)
+    assert neutral_below_ma50["regime"] == "neutral"
+    assert neutral_below_ma50["regime_scale"] == 0.75
+    assert neutral_below_ma50["allow_m4"] is False
+    assert "0.75x" in neutral_below_ma50["macro_warning"]
+
+    neutral_golden_pending = classify_macro_regime(spy_close=560.0, spy_ma50=530.0, spy_ma200=540.0)
+    assert neutral_golden_pending["regime"] == "neutral"
+    assert neutral_golden_pending["regime_scale"] == 0.75
+    assert neutral_golden_pending["allow_m4"] is False
+
+    bear = classify_macro_regime(spy_close=520.0, spy_ma50=530.0, spy_ma200=540.0)
+    assert bear["regime"] == "bear"
+    assert bear["regime_scale"] == 0.5
+    assert bear["allow_m4"] is False
+    assert "0.5x" in bear["macro_warning"]
+
+
+

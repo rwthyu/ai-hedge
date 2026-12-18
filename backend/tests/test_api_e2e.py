@@ -329,9 +329,11 @@ def test_monthly_trend_scan_and_sync_universe_e2e(tmp_path):
         "buy_golden_cross",
         "watch_overheated",
         "m4_blocked_by_bear_market",
+        "macro_regime",
         "regime_scale",
     ):
         assert key in sc
+    assert sc["macro_regime"] in ("bull", "neutral", "bear")
     assert data["universe_sync"] is not None
     assert data["universe_sync"]["total_stocks"] > 0
 

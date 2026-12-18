@@ -425,7 +425,8 @@ export const CandidatePoolPage: React.FC<Props> = ({
                   <div className="metric-label" style={{ fontSize: 11 }}>
                     +2R保本: ${m.breakeven_trigger_price}
                     {m.high_volatility_warning && ' · ⚠️高波'}
-                    {m.regime_scale === 0.5 && ' · 熊市半仓'}
+                    {m.regime_scale != null && m.regime_scale <= 0.5 && ' · 熊市半仓(0.5x)'}
+                    {m.regime_scale != null && m.regime_scale > 0.5 && m.regime_scale < 1 && ' · 中性缩仓(0.75x)'}
                   </div>
                 </td>
                 <td>
@@ -490,6 +491,9 @@ export const CandidatePoolPage: React.FC<Props> = ({
     </div>
   );
 
+  const macroRegime: 'bull' | 'neutral' | 'bear' =
+    mtScan?.macro_regime || (mtScan?.spy_above_ma200 ? 'bull' : 'bear');
+
   return (
     <div className="grid" style={{ gap: 18 }}>
       <div className="header-bar">
@@ -526,10 +530,20 @@ export const CandidatePoolPage: React.FC<Props> = ({
                 <h2 style={{ margin: '0 0 4px', display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                   <span>标普500 + 纳指100 · 冠军版两级选股引擎</span>
                   {mtScan && (
-                    <span className={`badge ${mtScan.spy_above_ma200 ? 'badge-green' : 'badge-amber'}`}>
-                      {mtScan.spy_above_ma200
-                        ? `SPY $${mtScan.spy_close} > MA200 ($${mtScan.spy_ma200}) · 多头满仓`
-                        : `SPY $${mtScan.spy_close} < MA200 ($${mtScan.spy_ma200}) · 熊市禁B级M4，仅A级半仓`}
+                    <span
+                      className={`badge ${
+                        macroRegime === 'bull'
+                          ? 'badge-green'
+                          : macroRegime === 'neutral'
+                            ? 'badge-amber'
+                            : 'badge-red'
+                      }`}
+                    >
+                      {macroRegime === 'bull'
+                        ? `SPY $${mtScan.spy_close} > MA50 ($${mtScan.spy_ma50}) ≥ MA200 ($${mtScan.spy_ma200}) · 严格牛市满仓(1.0x)`
+                        : macroRegime === 'neutral'
+                          ? `SPY $${mtScan.spy_close} · MA50 $${mtScan.spy_ma50} · MA200 $${mtScan.spy_ma200} · 中性震荡禁B级，A级缩仓(0.75x)`
+                          : `SPY $${mtScan.spy_close} ≤ MA200 ($${mtScan.spy_ma200}) · 熊市防御禁B级，仅A级半仓(0.5x)`}
                     </span>
                   )}
                 </h2>
@@ -562,15 +576,15 @@ export const CandidatePoolPage: React.FC<Props> = ({
                 </label>
                 <label
                   style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, cursor: 'pointer' }}
-                  title="实测 Bear 市 (SPY<=MA200) B级M4 为负期望(PF 0.73)，大盘偏空时后端会自动屏蔽"
+                  title="仅在严格牛市 (SPY > MA50 且 MA50 ≥ MA200) 放行 B级(M4)；中性震荡与熊市均会自动屏蔽"
                 >
                   <input
                     type="checkbox"
                     checked={mtAllowM4}
-                    disabled={Boolean(mtScan && !mtScan.spy_above_ma200)}
+                    disabled={Boolean(mtScan && macroRegime !== 'bull')}
                     onChange={(e) => setMtAllowM4(e.target.checked)}
                   />
-                  牛市含 B 级(M4){mtScan && !mtScan.spy_above_ma200 ? ' (熊市已自动锁定屏蔽)' : ''}
+                  牛市含 B 级(M4){mtScan && macroRegime !== 'bull' ? ' (非严格牛市已自动锁定屏蔽)' : ''}
                 </label>
                 <button className="btn btn-primary" disabled={mtLoading} onClick={() => runMonthlyTrend(false)}>
                   <RefreshCw size={14} /> {mtLoading ? '正在全扫 500+ 成分股...' : '一键全扫标普500+纳指100（好股池 + 买点）'}
@@ -640,7 +654,10 @@ export const CandidatePoolPage: React.FC<Props> = ({
                             : g.timing_status === 'watch_overheated'
                               ? { cls: 'badge-amber', txt: '🟡 过热待回踩' }
                               : { cls: 'badge-blue', txt: '多头趋势盯盘' };
-                      return (
+                      const macroRegime: 'bull' | 'neutral' | 'bear' =
+    mtScan?.macro_regime || (mtScan?.spy_above_ma200 ? 'bull' : 'bear');
+
+  return (
                         <tr key={g.symbol} onDoubleClick={() => onOpenChart(g.symbol)} title="双击看 K 线">
                           <td>
                             <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -900,7 +917,10 @@ export const CandidatePoolPage: React.FC<Props> = ({
                 <span className="metric-label">必中动态规则：</span>
                 {(config?.dynamic_rules.rules || []).map((r) => {
                   const on = selectedRuleIds.includes(r.id);
-                  return (
+                  const macroRegime: 'bull' | 'neutral' | 'bear' =
+    mtScan?.macro_regime || (mtScan?.spy_above_ma200 ? 'bull' : 'bear');
+
+  return (
                     <button
                       key={r.id}
                       onClick={() =>
@@ -930,7 +950,10 @@ export const CandidatePoolPage: React.FC<Props> = ({
                 ) : (
                   customIndicators.map((c) => {
                     const on = selectedCustomIds.includes(c.id);
-                    return (
+                    const macroRegime: 'bull' | 'neutral' | 'bear' =
+    mtScan?.macro_regime || (mtScan?.spy_above_ma200 ? 'bull' : 'bear');
+
+  return (
                       <button
                         key={c.id}
                         onClick={() =>
@@ -1016,7 +1039,10 @@ export const CandidatePoolPage: React.FC<Props> = ({
                     candidates.map((c: any) => {
                       const alreadyIn =
                         Boolean(config?.universe.stocks.includes(c.symbol)) || Boolean(config?.universe.etfs.includes(c.symbol));
-                      return (
+                      const macroRegime: 'bull' | 'neutral' | 'bear' =
+    mtScan?.macro_regime || (mtScan?.spy_above_ma200 ? 'bull' : 'bear');
+
+  return (
                         <tr key={c.symbol} onDoubleClick={() => onOpenChart(c.symbol)} title="双击看 K 线">
                           <td>
                             <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>

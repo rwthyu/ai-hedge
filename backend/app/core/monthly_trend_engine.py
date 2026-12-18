@@ -415,6 +415,45 @@ def _normalize_yf_df(raw_df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
+def classify_macro_regime(
+    spy_close: float,
+    spy_ma50: float,
+    spy_ma200: float,
+) -> dict[str, Any]:
+    """
+    Strict 3-tier macro regime classification aligned with etf_sleeve.diagnose_market_regime:
+    - bull: SPY > MA50 and MA50 >= MA200 -> 1.0x sizing, B_M4 allowed
+    - bear: SPY <= MA200 -> 0.5x sizing, B_M4 blocked
+    - neutral: SPY > MA200 but not strict bull -> 0.75x sizing, B_M4 blocked
+    """
+    if spy_close > spy_ma50 and spy_ma50 >= spy_ma200:
+        return {
+            "regime": "bull",
+            "regime_scale": 1.0,
+            "allow_m4": True,
+            "macro_warning": "",
+        }
+    if spy_close <= spy_ma200:
+        return {
+            "regime": "bear",
+            "regime_scale": 0.5,
+            "allow_m4": False,
+            "macro_warning": (
+                f"熊市防御：SPY (${spy_close:.2f}) ≤ MA200 (${spy_ma200:.2f})，"
+                "已自动屏蔽 B 级(M4)负期望抄底，仅允许 A 级(M3)逆势强股半仓(0.5x，最多4仓)，其余闲置资金停泊 SGOV。"
+            ),
+        }
+    return {
+        "regime": "neutral",
+        "regime_scale": 0.75,
+        "allow_m4": False,
+        "macro_warning": (
+            f"中性震荡：SPY (${spy_close:.2f}) 高于 MA200 (${spy_ma200:.2f}) 但未形成严格多头排列 (MA50 ${spy_ma50:.2f})，"
+            "已自动屏蔽 B 级(M4)，仅允许 A 级(M3)缩仓至 0.75x，闲置资金停泊 SGOV。"
+        ),
+    }
+
+
 async def scan_sp500_ndx100_monthly_trend(
     loader: MarketDataLoader,
     council: AgentCouncil,
@@ -446,9 +485,11 @@ async def scan_sp500_ndx100_monthly_trend(
     spy_above_ma200 = bool(spy_last > spy_ma200)
     spy_ret_126 = float(spy_last / float(spy_close.iloc[-127]) - 1.0) if len(spy_close) > 127 else 0.0
 
-    m4_blocked_by_bear_market = bool((not spy_above_ma200) and allow_m4)
-    effective_allow_m4 = bool(allow_m4 and spy_above_ma200)
-    regime_scale = 1.0 if spy_above_ma200 else 0.5
+    macro = classify_macro_regime(spy_last, spy_ma50, spy_ma200)
+    macro_regime = str(macro["regime"])
+    m4_blocked_by_bear_market = bool((not macro["allow_m4"]) and allow_m4)
+    effective_allow_m4 = bool(allow_m4 and macro["allow_m4"])
+    regime_scale = float(macro["regime_scale"])
 
     constituents = fetch_sp500_ndx100_constituents(loader.cache_dir, mode=loader.mode)
     tickers = sorted(t for t in constituents.keys() if t not in _EXCLUDE_NOISY)
@@ -718,6 +759,7 @@ async def scan_sp500_ndx100_monthly_trend(
         )
         effective_scale = float(cand["size_scale"]) * regime_scale
         scaled_shares = int(base_shares * effective_scale) if (cand["agent_gate_passed"] and effective_scale > 0) else 0
+        cand["macro_regime"] = macro_regime
         cand["regime_scale"] = regime_scale
         cand["suggested_shares"] = scaled_shares
         cand["suggested_position_usd"] = round(scaled_shares * cand["close"], 2)
@@ -737,20 +779,14 @@ async def scan_sp500_ndx100_monthly_trend(
         "allow_m4": allow_m4,
         "effective_allow_m4": effective_allow_m4,
         "m4_blocked_by_bear_market": m4_blocked_by_bear_market,
+        "macro_regime": macro_regime,
         "regime_scale": regime_scale,
         "min_composite_score": min_composite_score,
         "spy_close": round(spy_last, 2),
         "spy_ma50": round(spy_ma50, 2),
         "spy_ma200": round(spy_ma200, 2),
         "spy_above_ma200": spy_above_ma200,
-        "macro_warning": (
-            ""
-            if spy_above_ma200
-            else (
-                f"SPY (${spy_last:.2f}) 位于 MA200 (${spy_ma200:.2f}) 下方：已自动屏蔽 B 级(M4)负期望抄底，"
-                "仅允许 A 级(M3)逆势强股半仓(0.5x，最多4仓)，其余闲置资金停泊 SGOV。"
-            )
-        ),
+        "macro_warning": macro["macro_warning"],
         "strategy_rules_summary": "实测冠军规则（7.5年 CAGR +14.95% · MaxDD -21.56% · Sharpe 0.90）：月线MACD(A级M3) + 4流派门禁 → 首次金叉 & 过热后35日内回踩MA20",
         "good_stocks_count": len(good_stocks),
         "good_stocks": good_stocks,

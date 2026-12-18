@@ -1584,7 +1584,11 @@ def enqueue_monthly_trend_signal(symbol: str, request: Request):
         current_invested_value=current_invested,
     )
     scale = float(match.get("size_scale") or 0.5)
-    regime_scale = float(match.get("regime_scale") or (1.0 if latest_scan.get("spy_above_ma200", True) else 0.5))
+    regime_scale = float(
+        match.get("regime_scale")
+        or latest_scan.get("regime_scale")
+        or (1.0 if latest_scan.get("spy_above_ma200", True) else 0.5)
+    )
     effective_scale = max(0.25, (scale if scale > 0 else 0.5) * regime_scale)
     shares = max(1, int(base_shares * effective_scale)) if base_shares > 0 else 0
     if shares <= 0:
@@ -1597,7 +1601,12 @@ def enqueue_monthly_trend_signal(symbol: str, request: Request):
         if match.get("signal_group") == "buy_delayed_pullback"
         else f"日线MA20/50金叉 ({match.get('cross_date')})"
     )
-    regime_note = " · 熊市A级半仓" if regime_scale < 1.0 else ""
+    if regime_scale <= 0.5:
+        regime_note = " · 熊市A级半仓(0.5x)"
+    elif regime_scale < 1.0:
+        regime_note = " · 中性震荡缩仓(0.75x)"
+    else:
+        regime_note = ""
     sig = IntradaySignal(
         id=f"mt-{uuid.uuid4().hex[:10]}",
         run_id="monthly_trend",
