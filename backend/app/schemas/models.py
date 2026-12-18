@@ -123,6 +123,10 @@ class RiskExecutionConfig(BaseModel):
     daily_loss_circuit_breaker: float = Field(-0.03, ge=-0.25, le=-0.005)
     portfolio_drawdown_breaker: float = Field(-0.10, ge=-0.50, le=-0.01)
     drawdown_tighten_atr_mult: float = Field(1.5, ge=0.5, le=4.0)
+    symbol_reentry_cooldown_hours: float = Field(24.0, ge=0.0, le=168.0)
+    max_entry_orders_per_10m: int = Field(5, ge=1, le=50)
+    max_entry_orders_per_day: int = Field(10, ge=1, le=100)
+    enforce_cash_only_no_margin: bool = True
 
 
 class RuleCondition(BaseModel):

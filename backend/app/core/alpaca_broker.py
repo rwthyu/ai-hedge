@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import hashlib
 import os
+import threading
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Literal
 
 import httpx
@@ -39,6 +41,7 @@ class TradingBroker:
         use_alpaca: bool | None = None,
     ) -> None:
         self.db = db
+        self._order_lock = threading.RLock()
         self.api_key = os.getenv("ALPACA_API_KEY", "").strip()
         self.secret_key = os.getenv("ALPACA_SECRET_KEY", "").strip()
         self.paper = os.getenv("ALPACA_PAPER", "true").lower() != "false"
@@ -391,6 +394,120 @@ class TradingBroker:
                     updated_orders.append(ord_rec)
         return updated_orders
 
+    def _enforce_anti_runaway_guards(
+        self,
+        symbol: str,
+        qty: int,
+        limit_price: float,
+        allow_pyramid_add: bool,
+        risk_cfg: RiskExecutionConfig,
+        idempotency_key: str | None,
+    ) -> tuple[str, str]:
+        """
+        Hard anti-runaway safety gates:
+        1) Same-symbol post-close cooldown (blocks chop whipsaw re-entry)
+        2) 10-minute & daily entry-order rate limit (auto-triggers manual halt kill switch)
+        3) Deterministic idempotency key & Alpaca client_order_id (blocks retries / double-clicks)
+        """
+        now_dt = datetime.now(timezone.utc)
+        sym = symbol.upper()
+
+        # Gate 1: Post-close re-entry cooldown
+        cooldown_hrs = float(getattr(risk_cfg, "symbol_reentry_cooldown_hours", 24.0) or 0.0)
+        if not allow_pyramid_add and cooldown_hrs > 0.0:
+            cooldowns = self.db.load_kv("symbol_close_cooldowns") or {}
+            last_closed_iso = cooldowns.get(sym)
+            if last_closed_iso:
+                try:
+                    closed_dt = datetime.fromisoformat(last_closed_iso)
+                    if closed_dt.tzinfo is None:
+                        closed_dt = closed_dt.replace(tzinfo=timezone.utc)
+                    elapsed_hrs = (now_dt - closed_dt).total_seconds() / 3600.0
+                    if elapsed_hrs < cooldown_hrs:
+                        rem = max(0.1, cooldown_hrs - elapsed_hrs)
+                        raise BrokerError(
+                            f"冷却期拦截：{sym} 平仓距今仅 {elapsed_hrs:.1f} 小时（需冷却 {cooldown_hrs:.0f} 小时，剩余 {rem:.1f} 小时），禁止震荡市反复开平"
+                        )
+                except ValueError:
+                    pass
+
+        # Gate 2: Entry-order rate limit -> auto kill switch
+        raw_ts = self.db.load_kv("entry_order_timestamps") or []
+        cutoff_24h = now_dt - timedelta(hours=24)
+        cutoff_10m = now_dt - timedelta(minutes=10)
+        valid_ts: list[datetime] = []
+        for ts_str in raw_ts:
+            try:
+                dt = datetime.fromisoformat(ts_str)
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone.utc)
+                if dt >= cutoff_24h:
+                    valid_ts.append(dt)
+            except Exception:
+                continue
+
+        cnt_10m = sum(1 for dt in valid_ts if dt >= cutoff_10m)
+        cnt_day = sum(1 for dt in valid_ts if dt.date() == now_dt.date())
+        max_10m = int(getattr(risk_cfg, "max_entry_orders_per_10m", 5) or 5)
+        max_day = int(getattr(risk_cfg, "max_entry_orders_per_day", 10) or 10)
+        if cnt_10m >= max_10m or cnt_day >= max_day:
+            self.set_manual_halt(True)
+            raise BrokerError(
+                f"防发疯熔断触发：10分钟内开仓 {cnt_10m}/{max_10m} 笔，当日开仓 {cnt_day}/{max_day} 笔，已自动开启手动交易熔断！"
+            )
+
+        # Gate 3: Deterministic idempotency key + Alpaca client_order_id (<= 48 chars)
+        raw_key = idempotency_key or (
+            f"{sym}:{'add' if allow_pyramid_add else 'buy'}:{now_dt.strftime('%Y%m%d')}:{qty}:{round(limit_price, 2)}"
+        )
+        seen = self.db.load_kv("order_idempotency_keys") or {}
+        if raw_key in seen:
+            try:
+                seen_dt = datetime.fromisoformat(seen[raw_key])
+                if seen_dt.tzinfo is None:
+                    seen_dt = seen_dt.replace(tzinfo=timezone.utc)
+                if (now_dt - seen_dt).total_seconds() < 86400.0:
+                    raise BrokerError(f"幂等拦截：检测到重复下单请求 ({raw_key})，已拒绝发单")
+            except ValueError:
+                raise BrokerError(f"幂等拦截：检测到重复下单请求 ({raw_key})，已拒绝发单")
+
+        digest = hashlib.sha256(raw_key.encode("utf-8")).hexdigest()[:20]
+        client_order_id = f"swg-{sym[:6].lower()}-{digest}"
+        return raw_key, client_order_id
+
+    def _record_entry_order_guards(self, raw_key: str) -> None:
+        now_dt = datetime.now(timezone.utc)
+        now_iso = now_dt.isoformat()
+        cutoff_24h = now_dt - timedelta(hours=24)
+
+        raw_ts = self.db.load_kv("entry_order_timestamps") or []
+        kept_ts = []
+        for ts_str in raw_ts:
+            try:
+                dt = datetime.fromisoformat(ts_str)
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone.utc)
+                if dt >= cutoff_24h:
+                    kept_ts.append(ts_str)
+            except Exception:
+                continue
+        kept_ts.append(now_iso)
+        self.db.save_kv("entry_order_timestamps", kept_ts[-200:])
+
+        seen = self.db.load_kv("order_idempotency_keys") or {}
+        pruned_seen = {}
+        for k, v in seen.items():
+            try:
+                dt = datetime.fromisoformat(v)
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone.utc)
+                if dt >= cutoff_24h:
+                    pruned_seen[k] = v
+            except Exception:
+                continue
+        pruned_seen[raw_key] = now_iso
+        self.db.save_kv("order_idempotency_keys", pruned_seen)
+
     def submit_entry_order(
         self,
         symbol: str,
@@ -402,14 +519,51 @@ class TradingBroker:
         allow_pyramid_add: bool = False,
         reason: str = "Intraday entry signal",
         strategy_style: Literal["swing_3stage", "monthly_macd_trend"] = "swing_3stage",
+        idempotency_key: str | None = None,
     ) -> tuple[OrderRecord, PositionState]:
-        """Submit limit entry + protective Stop-Market order with reconciliation & circuit breaker checks."""
+        """Submit limit entry + protective Stop-Market order with reconciliation, anti-runaway & circuit breaker checks."""
+        with self._order_lock:
+            return self._submit_entry_order_locked(
+                symbol=symbol,
+                asset_type=asset_type,
+                qty=qty,
+                limit_price=limit_price,
+                stop_price=stop_price,
+                risk_cfg=risk_cfg,
+                allow_pyramid_add=allow_pyramid_add,
+                reason=reason,
+                strategy_style=strategy_style,
+                idempotency_key=idempotency_key,
+            )
+
+    def _submit_entry_order_locked(
+        self,
+        symbol: str,
+        asset_type: Literal["stock", "etf"],
+        qty: int,
+        limit_price: float,
+        stop_price: float,
+        risk_cfg: RiskExecutionConfig,
+        allow_pyramid_add: bool = False,
+        reason: str = "Intraday entry signal",
+        strategy_style: Literal["swing_3stage", "monthly_macd_trend"] = "swing_3stage",
+        idempotency_key: str | None = None,
+    ) -> tuple[OrderRecord, PositionState]:
         if qty <= 0:
             raise BrokerError("下单股数必须大于 0")
 
         status = self.get_risk_status(risk_cfg)
         if status.circuit_breaker_level != "normal":
             raise BrokerError(f"熔断保护生效 ({status.circuit_breaker_level})，已拦截新开仓请求")
+
+        raw_idem_key, client_order_id = self._enforce_anti_runaway_guards(
+            symbol=symbol,
+            qty=qty,
+            limit_price=limit_price,
+            allow_pyramid_add=allow_pyramid_add,
+            risk_cfg=risk_cfg,
+            idempotency_key=idempotency_key,
+        )
 
         existing = self.db.get_position(symbol)
         if existing and not allow_pyramid_add:
@@ -431,7 +585,13 @@ class TradingBroker:
             raise BrokerError(
                 f"总仓位风控拦截：下单后总仓位将达 {projected_exposure_pct:.1%}，"
                 f"超过 {risk_cfg.max_total_exposure_pct:.0%} 上限（须保留 {reserve_pct:.0%} 现金滚动）。"
-                "如需特殊情况突破，请先在「选股条件与动态规则」手动开启特殊突破开关。"
+                "如需特殊情况突破，请先在「风控门禁与持仓规则」手动开启特殊突破开关。"
+            )
+
+        # Gate 4: Strict cash-only no-margin check for BOTH local_paper AND Alpaca
+        if getattr(risk_cfg, "enforce_cash_only_no_margin", True) and cost > float(status.cash) + 1e-6:
+            raise BrokerError(
+                f"禁用融资拦截：下单金额 ${cost:,.2f} 超过账户可用现金 ${float(status.cash):,.2f}（严禁动用保证金杠杆）"
             )
 
         acct = self.db.load_kv("paper_account") or {"cash": 100_000.0}
@@ -459,6 +619,7 @@ class TradingBroker:
                             "type": "limit",
                             "limit_price": str(round(limit_price, 2)),
                             "time_in_force": "day",
+                            "client_order_id": client_order_id,
                         },
                         timeout=10.0,
                     )
@@ -497,6 +658,7 @@ class TradingBroker:
                             "time_in_force": "day",
                             "order_class": "oto",
                             "stop_loss": stop_loss_payload,
+                            "client_order_id": client_order_id,
                         },
                         timeout=10.0,
                     )
@@ -593,9 +755,25 @@ class TradingBroker:
         self.db.save_position(pos.model_dump())
         self.db.save_order(order.model_dump())
         self.db.save_order(stop_order.model_dump())
+        self._record_entry_order_guards(raw_idem_key)
         return order, pos
 
     def close_position(
+        self,
+        symbol: str,
+        qty: int | None = None,
+        reason: str = "Manual/Rule exit",
+        stop_order_type: str = "stop_market",
+    ) -> OrderRecord:
+        with self._order_lock:
+            return self._close_position_locked(
+                symbol=symbol,
+                qty=qty,
+                reason=reason,
+                stop_order_type=stop_order_type,
+            )
+
+    def _close_position_locked(
         self,
         symbol: str,
         qty: int | None = None,
@@ -673,6 +851,9 @@ class TradingBroker:
 
         if sell_qty >= pos.qty:
             self.db.delete_position(sym)
+            cooldowns = self.db.load_kv("symbol_close_cooldowns") or {}
+            cooldowns[sym] = datetime.now(timezone.utc).isoformat()
+            self.db.save_kv("symbol_close_cooldowns", cooldowns)
         else:
             pos.qty -= sell_qty
             self.db.save_position(pos.model_dump())

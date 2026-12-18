@@ -944,6 +944,50 @@ def test_weekly_macd_timeframe_and_pattern_score_filter():
     assert cfg.min_pattern_winrate_score == 45.0
 
 
+def test_anti_runaway_four_hard_gates(tmp_path):
+    db = StorageDB(tmp_path / "runaway.db")
+    broker = TradingBroker(db=db, initial_cash=100_000.0, use_alpaca=False)
+    risk_cfg = RiskExecutionConfig(
+        symbol_reentry_cooldown_hours=24.0,
+        max_entry_orders_per_10m=2,
+        max_entry_orders_per_day=5,
+        enforce_cash_only_no_margin=True,
+    )
+
+    # 1) Open AAPL with explicit idempotency key -> duplicate key must be rejected
+    broker.submit_entry_order(
+        "AAPL", "stock", 10, 100.0, 95.0, risk_cfg, idempotency_key="sig-aapl-001"
+    )
+    with pytest.raises(BrokerError, match="幂等拦截"):
+        broker.submit_entry_order(
+            "MSFT", "stock", 10, 100.0, 95.0, risk_cfg, idempotency_key="sig-aapl-001"
+        )
+
+    # 2) Close AAPL -> immediate re-entry must be blocked by 24h cooldown
+    broker.close_position("AAPL")
+    with pytest.raises(BrokerError, match="冷却期拦截"):
+        broker.submit_entry_order(
+            "AAPL", "stock", 10, 101.0, 96.0, risk_cfg, idempotency_key="sig-aapl-002"
+        )
+
+    # 3) Cash-only no-margin check blocks order > available cash even if exposure override is True
+    override_cfg = risk_cfg.model_copy(update={"allow_exceed_exposure_override": True})
+    with pytest.raises(BrokerError, match="禁用融资拦截"):
+        broker.submit_entry_order(
+            "NVDA", "stock", 2000, 100.0, 95.0, override_cfg, idempotency_key="sig-nvda-big"
+        )
+
+    # 4) Rate limit (max 2 entries per 10m): 2nd succeeds, 3rd triggers auto manual_halt kill switch
+    broker.submit_entry_order(
+        "MSFT", "stock", 10, 100.0, 95.0, risk_cfg, idempotency_key="sig-msft-001"
+    )
+    with pytest.raises(BrokerError, match="防发疯熔断触发"):
+        broker.submit_entry_order(
+            "GOOGL", "stock", 10, 100.0, 95.0, risk_cfg, idempotency_key="sig-googl-001"
+        )
+    assert broker.get_risk_status(risk_cfg).manual_halt is True
+
+
 
 
 

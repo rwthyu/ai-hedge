@@ -138,6 +138,13 @@ export const App: React.FC = () => {
   };
 
   const handleFlattenAll = async () => {
+    const openCount = watchlist?.positions?.length ?? 0;
+    const confirmed = window.confirm(
+      openCount > 0
+        ? `⚠️ 确认执行「紧急全平」？\n\n将立即市价平掉当前全部 ${openCount} 只持仓，并撤销对应未成交止损/卖单。此操作不可撤销！`
+        : '⚠️ 确认执行「紧急全平」？（当前持仓为 0 只）',
+    );
+    if (!confirmed) return;
     setLoading(true);
     try {
       const res = await api.flattenAll();
