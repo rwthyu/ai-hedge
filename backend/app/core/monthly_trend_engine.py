@@ -241,6 +241,65 @@ def compute_completed_monthly_macd(daily_df: pd.DataFrame) -> dict[str, Any]:
     }
 
 
+def compute_completed_weekly_macd(daily_df: pd.DataFrame) -> dict[str, Any]:
+    """
+    Strictly causal Weekly MACD(12, 26, 9) using completed week-end (Friday) closes only.
+    - A_M3 (W3): DIF > DEA OR (DIF > 0 AND hist > prev_hist)
+    - B_M4 (W4): (DIF > DEA) OR (hist > prev_hist)
+    """
+    if daily_df is None or len(daily_df) < 120:
+        return {"valid": False, "grade": "INSUFFICIENT_HISTORY", "label": "上市不足1年"}
+
+    close = daily_df["close"].astype(float).dropna()
+    if len(close) == 0:
+        return {"valid": False, "grade": "INSUFFICIENT_HISTORY", "label": "数据为空"}
+
+    w_close = close.resample("W-FRI").last().dropna()
+    last_dt = close.index[-1]
+    if len(w_close) > 0 and last_dt.weekday() < 4:
+        w_completed = w_close.iloc[:-1]
+    else:
+        w_completed = w_close
+
+    if len(w_completed) < 35:
+        return {"valid": False, "grade": "INSUFFICIENT_HISTORY", "label": "周线样本不足"}
+
+    ema12 = w_completed.ewm(span=12, adjust=False).mean()
+    ema26 = w_completed.ewm(span=26, adjust=False).mean()
+    w_dif = ema12 - ema26
+    w_dea = w_dif.ewm(span=9, adjust=False).mean()
+    w_hist = w_dif - w_dea
+
+    dif_v = float(w_dif.iloc[-1])
+    dea_v = float(w_dea.iloc[-1])
+    hist_v = float(w_hist.iloc[-1])
+    prev_hist = float(w_hist.iloc[-2])
+
+    is_w3 = (dif_v > dea_v) or (dif_v > 0.0 and hist_v > prev_hist)
+    is_w4 = (dif_v > dea_v) or (hist_v > prev_hist)
+
+    if is_w3:
+        grade = "A_M3"
+        label = "A级(W3周线多头)"
+    elif is_w4:
+        grade = "B_M4"
+        label = "B级(W4周线拐点)"
+    else:
+        grade = "BEAR"
+        label = "周线偏空"
+
+    return {
+        "valid": True,
+        "grade": grade,
+        "label": label,
+        "dif": round(dif_v, 3),
+        "dea": round(dea_v, 3),
+        "hist": round(hist_v, 3),
+        "prev_hist": round(prev_hist, 3),
+        "completed_month": str(w_completed.index[-1])[:10],
+    }
+
+
 def evaluate_daily_ma20_50_entry(
     daily_df: pd.DataFrame,
     spy_ret_126: float,
@@ -1191,6 +1250,8 @@ async def scan_sp500_ndx100_monthly_trend(
     tracks_cfg = getattr(cfg, "champion_tracks", None)
     user_tracks = list(tracks_cfg.enabled_tracks) if tracks_cfg else ["Base", "B1", "O1"]
     enforce_gating = bool(tracks_cfg.enforce_macro_track_gating) if tracks_cfg else True
+    macro_macd_tf = str(getattr(tracks_cfg, "macro_macd_timeframe", "monthly") or "monthly")
+    min_pat_score = float(getattr(tracks_cfg, "min_pattern_winrate_score", 0.0) or 0.0)
     allowed_tracks = [t for t in user_tracks if t in macro["allowed_tracks"]] if enforce_gating else user_tracks
     m4_blocked_by_bear_market = bool((not macro["allow_m4"]) and allow_m4)
     effective_allow_m4 = bool(allow_m4 and macro["allow_m4"])
@@ -1295,7 +1356,11 @@ async def scan_sp500_ndx100_monthly_trend(
         if adv_usd < min_adv_m * 1e6 or last_c < cfg.liquidity_filters.min_price_usd:
             continue
 
-        m_info = compute_completed_monthly_macd(df)
+        m_info = (
+            compute_completed_weekly_macd(df)
+            if macro_macd_tf == "weekly"
+            else compute_completed_monthly_macd(df)
+        )
         if not m_info.get("valid"):
             continue
         grade = m_info["grade"]
@@ -1554,9 +1619,20 @@ async def scan_sp500_ndx100_monthly_trend(
         cand["opportunity_score"] = opp["score"]
         cand["opportunity_breakdown"] = opp["breakdown"]
 
+        pat_score_val = float((wg or {}).get("score") or 0.0)
+        pat_filtered = bool(min_pat_score > 0.0 and pat_score_val < min_pat_score)
+        cand["pattern_score_filtered"] = pat_filtered
+        if pat_filtered:
+            cand["agent_gate_passed"] = False
+            cand["agent_veto_reason"] = f"相似K线胜率评分 {pat_score_val:.1f} < 门槛 {min_pat_score:.0f}"
+
         pat_scale = float((wg or {}).get("position_scale") if wg is not None else 1.0)
         effective_scale = float(cand["size_scale"]) * regime_scale * pat_scale
-        scaled_shares = int(base_shares * effective_scale) if (cand["agent_gate_passed"] and effective_scale > 0) else 0
+        scaled_shares = (
+            int(base_shares * effective_scale)
+            if (cand["agent_gate_passed"] and effective_scale > 0 and not pat_filtered)
+            else 0
+        )
         cand["macro_regime"] = macro_regime
         cand["regime_scale"] = regime_scale
         cand["pattern_position_scale"] = pat_scale
@@ -1634,6 +1710,8 @@ async def scan_sp500_ndx100_monthly_trend(
         "effective_allow_m4": effective_allow_m4,
         "m4_blocked_by_bear_market": m4_blocked_by_bear_market,
         "macro_regime": macro_regime,
+        "macro_macd_timeframe": macro_macd_tf,
+        "min_pattern_winrate_score": min_pat_score,
         "allowed_tracks": allowed_tracks,
         "configured_tracks": user_tracks,
         "enforce_macro_track_gating": enforce_gating,

@@ -40,9 +40,11 @@ export const StrategyConfigPage: React.FC<Props> = ({
     draft.agent_council.weights.event_catalyst +
     draft.agent_council.weights.risk_contrarian;
 
-  const trackCfg = draft.champion_tracks ?? {
-    enabled_tracks: ['Base', 'B1', 'O1'] as ('Base' | 'B1' | 'O1')[],
-    enforce_macro_track_gating: true,
+  const trackCfg = {
+    enabled_tracks: draft.champion_tracks?.enabled_tracks ?? (['Base', 'B1', 'O1'] as ('Base' | 'B1' | 'O1')[]),
+    enforce_macro_track_gating: draft.champion_tracks?.enforce_macro_track_gating ?? true,
+    macro_macd_timeframe: draft.champion_tracks?.macro_macd_timeframe ?? ('monthly' as const),
+    min_pattern_winrate_score: draft.champion_tracks?.min_pattern_winrate_score ?? 0,
   };
 
   const toggleTrack = (trk: 'Base' | 'B1' | 'O1') => {
@@ -322,20 +324,62 @@ export const StrategyConfigPage: React.FC<Props> = ({
           })}
         </div>
 
-        <div className="field" style={{ maxWidth: 460 }}>
-          <label>宏观 3 档门禁联动（Bull 全开 / Neutral 仅 B1+O1 / Bear 仅 O1）</label>
-          <select
-            value={String(trackCfg.enforce_macro_track_gating)}
-            onChange={(e) =>
-              setDraft({
-                ...draft,
-                champion_tracks: { ...trackCfg, enforce_macro_track_gating: e.target.value === 'true' },
-              })
-            }
-          >
-            <option value="true">开启（推荐：自动屏蔽熊市/震荡负期望轨道）</option>
-            <option value="false">关闭（严格按上方单选/多选组合在 L0–L2 基础上过滤）</option>
-          </select>
+        <div className="form-grid" style={{ marginTop: 10 }}>
+          <div className="field">
+            <label>宏观 3 档门禁联动（Bull 全开 / Neutral 仅 B1+O1 / Bear 仅 O1）</label>
+            <select
+              value={String(trackCfg.enforce_macro_track_gating)}
+              onChange={(e) =>
+                setDraft({
+                  ...draft,
+                  champion_tracks: { ...trackCfg, enforce_macro_track_gating: e.target.value === 'true' },
+                })
+              }
+            >
+              <option value="true">开启（推荐：自动屏蔽熊市/震荡负期望轨道）</option>
+              <option value="false">关闭（严格按上方单选/多选组合在 L0–L2 基础上过滤）</option>
+            </select>
+          </div>
+
+          <div className="field">
+            <label>大周期 MACD 趋势过滤器</label>
+            <select
+              value={trackCfg.macro_macd_timeframe}
+              onChange={(e) =>
+                setDraft({
+                  ...draft,
+                  champion_tracks: {
+                    ...trackCfg,
+                    macro_macd_timeframe: e.target.value as 'monthly' | 'weekly',
+                  },
+                })
+              }
+            >
+              <option value="monthly">月线 MACD（高胜率稳健 · 15年胜率 41.9%）</option>
+              <option value="weekly">周线 MACD（更早启动/更低回撤 · 15年PF 2.42）</option>
+            </select>
+          </div>
+
+          <div className="field">
+            <label>相似 K 线胜率评分最低门槛 (0–100，配合周线过滤震荡假信号)</label>
+            <select
+              value={String(trackCfg.min_pattern_winrate_score)}
+              onChange={(e) =>
+                setDraft({
+                  ...draft,
+                  champion_tracks: {
+                    ...trackCfg,
+                    min_pattern_winrate_score: Number(e.target.value),
+                  },
+                })
+              }
+            >
+              <option value="0">0 分（仅打分排序与仓位缩放，不拦截）</option>
+              <option value="45">45 分（B级及以上 · 推荐搭配周线MACD）</option>
+              <option value="60">60 分（A级及以上 · 严选高胜率）</option>
+              <option value="75">75 分（仅 S级极高胜率）</option>
+            </select>
+          </div>
         </div>
       </div>
 

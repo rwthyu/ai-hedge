@@ -704,6 +704,10 @@ export const CandidatePoolPage: React.FC<Props> = ({
                     <span className="badge badge-blue">
                       启用买点轨: {allowedTracks.join(' + ')}
                     </span>
+                    <span className="badge badge-blue">
+                      大周期: {mtScan.macro_macd_timeframe === 'weekly' ? '周线 MACD' : '月线 MACD'}
+                      {(mtScan.min_pattern_winrate_score ?? 0) > 0 ? ` · 胜率分≥${mtScan.min_pattern_winrate_score}` : ''}
+                    </span>
                     {mtScan.market_temperature?.temp_label && (
                       <span className="badge badge-blue">
                         ETF温度计: {mtScan.market_temperature.temp_label}

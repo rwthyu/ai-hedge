@@ -196,6 +196,8 @@ class ChampionTracksConfig(BaseModel):
         default_factory=lambda: ["Base", "B1", "O1"]
     )
     enforce_macro_track_gating: bool = True
+    macro_macd_timeframe: Literal["monthly", "weekly"] = "monthly"
+    min_pattern_winrate_score: float = Field(default=0.0, ge=0.0, le=100.0)
 
 
 class StrategyConfigModel(BaseModel):

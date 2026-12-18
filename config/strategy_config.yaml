@@ -57,6 +57,7 @@ universe:
   - A
   - OKTA
   - DGX
+  - BSX
   etfs:
   - SPY
   - QQQ
@@ -199,3 +200,11 @@ portfolio_allocation:
       max_equity_pct: 0.15
       min_cash_pct: 0.25
       stock_sleeve_max_exposure_hint: 0.35
+champion_tracks:
+  enabled_tracks:
+  - Base
+  - B1
+  - O1
+  enforce_macro_track_gating: true
+  macro_macd_timeframe: weekly
+  min_pattern_winrate_score: 0.0

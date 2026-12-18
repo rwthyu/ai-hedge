@@ -105,6 +105,8 @@ export interface StrategyConfig {
   champion_tracks?: {
     enabled_tracks: ('Base' | 'B1' | 'O1')[];
     enforce_macro_track_gating: boolean;
+    macro_macd_timeframe?: 'monthly' | 'weekly';
+    min_pattern_winrate_score?: number;
   };
 }
 

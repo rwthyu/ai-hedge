@@ -913,6 +913,37 @@ def test_candidate_ranking_thermometer_and_manual_replacement():
     assert reps[0]["requires_manual_confirm"] is True
 
 
+def test_weekly_macd_timeframe_and_pattern_score_filter():
+    import numpy as np
+    import pandas as pd
+    from app.core.monthly_trend_engine import compute_completed_weekly_macd
+    from app.schemas.models import ChampionTracksConfig
+
+    # 300 business days (~60 weeks) steady uptrend -> A_M3 weekly bull
+    idx = pd.date_range("2025-01-06", periods=300, freq="B")
+    close = np.linspace(100.0, 165.0, 300)
+    df_up = pd.DataFrame(
+        {"open": close - 0.3, "high": close + 0.5, "low": close - 0.5, "close": close, "volume": np.full(300, 1e6)},
+        index=idx,
+    )
+    w_up = compute_completed_weekly_macd(df_up)
+    assert w_up["valid"] is True
+    assert w_up["grade"] == "A_M3"
+
+    # Mutate only the incomplete current week (last Monday/Tuesday) wildly -> causal output must not change
+    if df_up.index[-1].weekday() < 4:
+        df_mut = df_up.copy()
+        cur_week_mask = df_mut.index.to_period("W") == df_mut.index[-1].to_period("W")
+        df_mut.loc[cur_week_mask, "close"] = 10.0
+        w_mut = compute_completed_weekly_macd(df_mut)
+        assert w_mut["dif"] == w_up["dif"]
+        assert w_mut["grade"] == w_up["grade"]
+
+    cfg = ChampionTracksConfig(macro_macd_timeframe="weekly", min_pattern_winrate_score=45.0)
+    assert cfg.macro_macd_timeframe == "weekly"
+    assert cfg.min_pattern_winrate_score == 45.0
+
+
 
 
 
