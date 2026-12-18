@@ -360,6 +360,9 @@ export const CandidatePoolPage: React.FC<Props> = ({
   const goodStocks: any[] = mtScan?.good_stocks || [];
   const macroRegime: 'bull' | 'neutral' | 'bear' =
     mtScan?.macro_regime || (mtScan?.spy_above_ma200 ? 'bull' : 'bear');
+  const allowedTracks: string[] =
+    mtScan?.allowed_tracks ||
+    (macroRegime === 'bull' ? ['Base', 'B1', 'O1'] : macroRegime === 'neutral' ? ['B1', 'O1'] : ['O1']);
 
   const candidates = screenResult?.candidates || [];
 
@@ -644,6 +647,9 @@ export const CandidatePoolPage: React.FC<Props> = ({
                     >
                       动态仓位上限: {((mtScan.effective_max_exposure_pct ?? 0.7) * 100).toFixed(0)}%
                     </span>
+                    <span className="badge badge-blue">
+                      启用买点轨: {allowedTracks.join(' + ')}
+                    </span>
                     <span
                       className={`badge ${
                         mtScan.market_risk.level === 'low'
@@ -827,10 +833,17 @@ export const CandidatePoolPage: React.FC<Props> = ({
               <div>
                 <h3 style={{ margin: '0 0 8px', fontSize: 14, color: '#22d3ee' }}>
                   🏆 冠军买点 · 过热金叉后回踩 MA20 ({delayedPullbacks.length} 只)
+                  {!allowedTracks.includes('Base') && (
+                    <span className="badge badge-amber" style={{ marginLeft: 8, fontSize: 11 }}>
+                      当前{macroRegime === 'bear' ? '熊市' : '震荡市'}已自动屏蔽 Base 轨
+                    </span>
+                  )}
                 </h3>
                 {renderMatchTable(
                   delayedPullbacks,
-                  '今日暂无过热金叉后回踩到位标的（近 35 日内曾过热金叉且今日回踩 MA20 企稳时自动出现）',
+                  !allowedTracks.includes('Base')
+                    ? `当前处于${macroRegime === 'bear' ? '熊市' : '中性震荡'}，已自动屏蔽负期望 Base 轨`
+                    : '今日暂无过热金叉后回踩到位标的（近 35 日内曾过热金叉且今日回踩 MA20 企稳时自动出现）',
                   'buy',
                 )}
               </div>
@@ -838,10 +851,17 @@ export const CandidatePoolPage: React.FC<Props> = ({
               <div>
                 <h3 style={{ margin: '0 0 8px', fontSize: 14, color: '#a78bfa' }}>
                   🚀 B1 轨 · 布林收口放量突破 20 日新高 ({bbBreakouts.length} 只 · 抗熊市高盈亏比)
+                  {!allowedTracks.includes('B1') && (
+                    <span className="badge badge-red" style={{ marginLeft: 8, fontSize: 11 }}>
+                      当前熊市已自动屏蔽 B1 轨
+                    </span>
+                  )}
                 </h3>
                 {renderMatchTable(
                   bbBreakouts,
-                  '今日暂无满足「A级M3 + Close>MA50 + 布林收口(≤120日40%分位) + 放量突破20日新高」的标的',
+                  !allowedTracks.includes('B1')
+                    ? '当前处于熊市 (SPY ≤ MA200)，已自动屏蔽熊市假突破 B1 轨，仅放行 O1 超卖反弹'
+                    : '今日暂无满足「A级M3 + Close>MA50 + 布林收口(≤120日40%分位) + 放量突破20日新高」的标的',
                   'buy',
                 )}
               </div>
@@ -860,10 +880,17 @@ export const CandidatePoolPage: React.FC<Props> = ({
               <div>
                 <h3 style={{ margin: '0 0 8px', fontSize: 14, color: '#34d399' }}>
                   🟢 即刻可买 · 首次 MA20/50 金叉 ({goldenCrosses.length} 只)
+                  {!allowedTracks.includes('Base') && (
+                    <span className="badge badge-amber" style={{ marginLeft: 8, fontSize: 11 }}>
+                      当前{macroRegime === 'bear' ? '熊市' : '震荡市'}已自动屏蔽 Base 轨
+                    </span>
+                  )}
                 </h3>
                 {renderMatchTable(
                   goldenCrosses,
-                  `近 ${mtScan?.lookback_days ?? mtLookback} 个交易日暂无健康乖离的首次金叉标的`,
+                  !allowedTracks.includes('Base')
+                    ? `当前处于${macroRegime === 'bear' ? '熊市' : '中性震荡'}，已自动屏蔽负期望 Base 轨`
+                    : `近 ${mtScan?.lookback_days ?? mtLookback} 个交易日暂无健康乖离的首次金叉标的`,
                   'buy',
                 )}
               </div>

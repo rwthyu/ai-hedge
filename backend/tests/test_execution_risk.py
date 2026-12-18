@@ -688,23 +688,27 @@ def test_strict_three_tier_macro_regime_classification():
     assert bull["regime"] == "bull"
     assert bull["regime_scale"] == 1.0
     assert bull["allow_m4"] is True
+    assert bull["allowed_tracks"] == ["Base", "B1", "O1"]
     assert bull["macro_warning"] == ""
 
     neutral_below_ma50 = classify_macro_regime(spy_close=560.0, spy_ma50=580.0, spy_ma200=540.0)
     assert neutral_below_ma50["regime"] == "neutral"
     assert neutral_below_ma50["regime_scale"] == 0.75
     assert neutral_below_ma50["allow_m4"] is False
+    assert neutral_below_ma50["allowed_tracks"] == ["B1", "O1"]
     assert "0.75x" in neutral_below_ma50["macro_warning"]
 
     neutral_golden_pending = classify_macro_regime(spy_close=560.0, spy_ma50=530.0, spy_ma200=540.0)
     assert neutral_golden_pending["regime"] == "neutral"
     assert neutral_golden_pending["regime_scale"] == 0.75
     assert neutral_golden_pending["allow_m4"] is False
+    assert neutral_golden_pending["allowed_tracks"] == ["B1", "O1"]
 
     bear = classify_macro_regime(spy_close=520.0, spy_ma50=530.0, spy_ma200=540.0)
     assert bear["regime"] == "bear"
     assert bear["regime_scale"] == 0.5
     assert bear["allow_m4"] is False
+    assert bear["allowed_tracks"] == ["O1"]
     assert "0.5x" in bear["macro_warning"]
 
 

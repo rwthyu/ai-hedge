@@ -598,6 +598,7 @@ def classify_macro_regime(
             "regime": "bull",
             "regime_scale": 1.0,
             "allow_m4": True,
+            "allowed_tracks": ["Base", "B1", "O1"],
             "macro_warning": "",
         }
     if spy_close <= spy_ma200:
@@ -605,18 +606,20 @@ def classify_macro_regime(
             "regime": "bear",
             "regime_scale": 0.5,
             "allow_m4": False,
+            "allowed_tracks": ["O1"],
             "macro_warning": (
                 f"熊市防御：SPY (${spy_close:.2f}) ≤ MA200 (${spy_ma200:.2f})，"
-                "已自动屏蔽 B 级(M4)负期望抄底，仅允许 A 级(M3)逆势强股半仓(0.5x，最多4仓)，其余闲置资金停泊 SGOV。"
+                "已自动屏蔽 B 级(M4) 与负期望 Base/B1 轨，仅放行 O1 超卖反弹半仓(0.5x，最多4仓)，其余闲置资金停泊 SGOV。"
             ),
         }
     return {
         "regime": "neutral",
         "regime_scale": 0.75,
         "allow_m4": False,
+        "allowed_tracks": ["B1", "O1"],
         "macro_warning": (
             f"中性震荡：SPY (${spy_close:.2f}) 高于 MA200 (${spy_ma200:.2f}) 但未形成严格多头排列 (MA50 ${spy_ma50:.2f})，"
-            "已自动屏蔽 B 级(M4)，仅允许 A 级(M3)缩仓至 0.75x，闲置资金停泊 SGOV。"
+            "已自动屏蔽 B 级(M4) 与震荡负期望 Base 轨，仅放行 B1 布林突破 + O1 超卖反弹(缩仓 0.75x)，闲置资金停泊 SGOV。"
         ),
     }
 
@@ -933,6 +936,7 @@ async def scan_sp500_ndx100_monthly_trend(
 
     macro = classify_macro_regime(spy_last, spy_ma50, spy_ma200)
     macro_regime = str(macro["regime"])
+    allowed_tracks = list(macro["allowed_tracks"])
     m4_blocked_by_bear_market = bool((not macro["allow_m4"]) and allow_m4)
     effective_allow_m4 = bool(allow_m4 and macro["allow_m4"])
     regime_scale = float(macro["regime_scale"])
@@ -1045,17 +1049,19 @@ async def scan_sp500_ndx100_monthly_trend(
             }
             raw_pool[sym] = (pool_item, df)
 
-        # Step 2 Timing match: Three-Track Fusion (Base GC/Pullback -> B1 BB Squeeze Breakout -> O1 OBOS Oversold)
-        cand = evaluate_daily_ma20_50_entry(
-            df,
-            spy_ret_126=spy_ret_126,
-            monthly_info=m_info,
-            lookback_days=lookback_days,
-            pullback_window_days=pullback_window_days,
-        )
-        if cand is None:
+        # Step 2 Timing match: Regime-Gated Three-Track Fusion (bull: Base+B1+O1, neutral: B1+O1, bear: O1)
+        cand = None
+        if "Base" in allowed_tracks:
+            cand = evaluate_daily_ma20_50_entry(
+                df,
+                spy_ret_126=spy_ret_126,
+                monthly_info=m_info,
+                lookback_days=lookback_days,
+                pullback_window_days=pullback_window_days,
+            )
+        if cand is None and "B1" in allowed_tracks:
             cand = evaluate_bb_squeeze_breakout_entry(df, spy_ret_126=spy_ret_126, monthly_info=m_info)
-        if cand is None:
+        if cand is None and "O1" in allowed_tracks:
             cand = evaluate_obos_oversold_entry(df, spy_ret_126=spy_ret_126, monthly_info=m_info)
         if cand is not None:
             cand["symbol"] = sym
@@ -1302,6 +1308,7 @@ async def scan_sp500_ndx100_monthly_trend(
         "effective_allow_m4": effective_allow_m4,
         "m4_blocked_by_bear_market": m4_blocked_by_bear_market,
         "macro_regime": macro_regime,
+        "allowed_tracks": allowed_tracks,
         "regime_scale": regime_scale,
         "effective_max_exposure_pct": effective_max_exposure_pct,
         "market_risk": market_risk,

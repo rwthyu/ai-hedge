@@ -332,6 +332,7 @@ def test_monthly_trend_scan_and_sync_universe_e2e(tmp_path):
         "watch_overheated",
         "m4_blocked_by_bear_market",
         "macro_regime",
+        "allowed_tracks",
         "regime_scale",
         "effective_max_exposure_pct",
         "market_risk",
