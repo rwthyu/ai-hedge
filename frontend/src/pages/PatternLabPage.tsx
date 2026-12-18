@@ -20,11 +20,18 @@ interface Props {
 }
 
 export const PatternLabPage: React.FC<Props> = ({ config, latestRun, backtest, focusedSymbol, onOpenChart }) => {
-  const allSymbols = [
+  const baseSymbols = [
     ...(config?.universe.stocks || ['AAPL', 'MSFT', 'NVDA']),
     ...(config?.universe.etfs || ['SPY', 'QQQ']),
   ];
-  const [symbol, setSymbol] = useState(focusedSymbol || allSymbols[0] || 'AAPL');
+  const [symbol, setSymbol] = useState(focusedSymbol || baseSymbols[0] || 'AAPL');
+  const allSymbols = Array.from(
+    new Set([
+      ...(focusedSymbol ? [focusedSymbol] : []),
+      ...(symbol ? [symbol] : []),
+      ...baseSymbols,
+    ]),
+  );
   const [pattern, setPattern] = useState<any>(null);
   const [loading, setLoading] = useState(false);
 
@@ -36,7 +43,7 @@ export const PatternLabPage: React.FC<Props> = ({ config, latestRun, backtest, f
     setLoading(true);
     try {
       const fromRun = latestRun?.patterns?.[sym];
-      if (fromRun) {
+      if (fromRun?.winrate_guidance) {
         setPattern(fromRun);
       } else {
         const res = await api.getSimilarity(sym);
@@ -95,6 +102,46 @@ export const PatternLabPage: React.FC<Props> = ({ config, latestRun, backtest, f
 
       {pattern && (
         <>
+          {pattern.winrate_guidance && (() => {
+            const g = pattern.winrate_guidance;
+            const bd = g.breakdown || {};
+            const gradeBadge =
+              g.grade === 'S'
+                ? 'badge-green'
+                : g.grade === 'A'
+                  ? 'badge-blue'
+                  : g.grade === 'B'
+                    ? 'badge-amber'
+                    : 'badge-red';
+            return (
+              <div className="card" style={{ borderColor: g.grade === 'S' || g.grade === 'A' ? 'rgba(16,185,129,0.35)' : undefined }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
+                  <div>
+                    <div className="metric-label">相似形态综合胜率评分与仓位建议 ({pattern.symbol})</div>
+                    <div style={{ display: 'flex', alignItems: 'baseline', gap: 12, marginTop: 4 }}>
+                      <span className={`metric-val ${g.score >= 60 ? 'pos' : g.score >= 45 ? 'warn' : 'neg'}`}>
+                        {g.score} / 100
+                      </span>
+                      <span className={`badge ${gradeBadge}`}>{g.grade} 级</span>
+                      <span className="badge badge-blue">建议仓位：{g.position_label}</span>
+                    </div>
+                  </div>
+                  <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap', fontSize: 12 }}>
+                    <div>加权胜率: <b>{(g.weighted_win_rate * 100).toFixed(1)}%</b></div>
+                    <div>平均相似度: <b>{(g.avg_similarity * 100).toFixed(1)}%</b></div>
+                    <div>匹配样本: <b>{g.sample_count} 组</b></div>
+                  </div>
+                </div>
+                <div className="metric-label" style={{ marginTop: 8 }}>{g.winrate_hint}</div>
+                <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap', marginTop: 8, fontSize: 12, color: 'var(--text-muted)' }}>
+                  <span>多周期胜率: <b>{bd.winrate_score ?? 0}/40</b></span>
+                  <span>期望收益与盈亏比: <b>{bd.return_score ?? 0}/25</b></span>
+                  <span>10日回撤控制: <b>{bd.drawdown_score ?? 0}/20</b></span>
+                  <span>样本与相似度置信: <b>{bd.confidence_score ?? 0}/15</b></span>
+                </div>
+              </div>
+            );
+          })()}
           <div className="grid grid-4">
             {[5, 10, 15].map((h) => {
               const st = pattern.horizon_stats?.[h];

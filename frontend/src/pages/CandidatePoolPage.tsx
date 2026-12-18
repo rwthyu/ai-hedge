@@ -12,6 +12,7 @@ import {
   Send,
   Trophy,
   FlaskConical,
+  LineChart,
 } from 'lucide-react';
 import { api, StrategyConfig } from '../services/api';
 
@@ -21,6 +22,7 @@ interface Props {
   onOpenChart: (symbol: string) => void;
   onSignalEnqueued?: () => Promise<void> | void;
   onOpenExecution?: (symbol: string) => void;
+  onOpenPattern?: (symbol: string) => void;
 }
 
 const SAMPLE_TEMPLATE = `# 支持富途/TradingView风格快捷函数：
@@ -58,6 +60,7 @@ export const CandidatePoolPage: React.FC<Props> = ({
   onOpenChart,
   onSignalEnqueued,
   onOpenExecution,
+  onOpenPattern,
 }) => {
   const [activeTab, setActiveTab] = useState<'champion_pipeline' | 'custom_lab'>('champion_pipeline');
 
@@ -498,6 +501,16 @@ export const CandidatePoolPage: React.FC<Props> = ({
                         勿追高·等回踩
                       </span>
                     )}
+                    {onOpenPattern && (
+                      <button
+                        className="btn"
+                        style={{ padding: '4px 8px', fontSize: 11 }}
+                        onClick={() => onOpenPattern(m.symbol)}
+                        title="跳转到相似 K 线实验室对比胜率与仓位建议"
+                      >
+                        <LineChart size={12} /> 相似胜率
+                      </button>
+                    )}
                     <button
                       className="btn"
                       style={{ padding: '4px 8px', fontSize: 11 }}
@@ -799,10 +812,20 @@ export const CandidatePoolPage: React.FC<Props> = ({
                             <span className={`badge ${statusBadge.cls}`}>{statusBadge.txt}</span>
                           </td>
                           <td>
-                            <div style={{ display: 'flex', gap: 6 }}>
+                            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                               <button className="btn" style={{ padding: '4px 8px', fontSize: 11 }} onClick={() => onOpenChart(g.symbol)}>
                                 <CandlestickChart size={12} /> K线
                               </button>
+                              {onOpenPattern && (
+                                <button
+                                  className="btn"
+                                  style={{ padding: '4px 8px', fontSize: 11 }}
+                                  onClick={() => onOpenPattern(g.symbol)}
+                                  title="跳转到相似 K 线实验室对比胜率与仓位建议"
+                                >
+                                  <LineChart size={12} /> 相似胜率
+                                </button>
+                              )}
                               <button
                                 className={`btn ${alreadyIn ? '' : 'btn-success'}`}
                                 disabled={alreadyIn}

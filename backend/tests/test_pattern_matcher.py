@@ -1,8 +1,18 @@
 import numpy as np
 
 from app.core.data_loader import generate_synthetic_daily_ohlcv
-from app.core.pattern_matcher import find_similar_patterns, run_walk_forward_backtest
-from app.schemas.models import PatternMatchingConfig, StrategyConfigModel
+from app.core.pattern_matcher import (
+    compute_pattern_winrate_guidance,
+    find_similar_patterns,
+    run_walk_forward_backtest,
+)
+from app.schemas.models import (
+    HistoricalMatchFragment,
+    HorizonStats,
+    PatternMatchingConfig,
+    PatternMatchResult,
+    StrategyConfigModel,
+)
 
 
 def test_pattern_matcher_has_zero_lookahead_bias():
@@ -54,3 +64,84 @@ def test_walk_forward_backtest_runs_and_computes_metrics():
     assert len(res.equity_curve) == 180
     assert res.max_drawdown <= 0.0
     assert 0.0 <= res.win_rate <= 1.0
+
+
+def test_pattern_winrate_guidance_scoring_and_grades():
+    def _frag(sim: float) -> HistoricalMatchFragment:
+        return HistoricalMatchFragment(
+            source_symbol="NVDA",
+            start_date="2024-01-01",
+            end_date="2024-01-20",
+            similarity_score=sim,
+            euclidean_dist=0.5,
+            dtw_dist=0.4,
+            normalized_pattern=[0.0] * 5,
+            forward_returns={5: 0.03, 10: 0.06, 15: 0.08},
+            forward_paths={10: [0.01, 0.06]},
+            max_drawdowns={5: -0.01, 10: -0.02, 15: -0.025},
+        )
+
+    strong = PatternMatchResult(
+        symbol="NVDA",
+        as_of="2026-01-01",
+        window_days=20,
+        current_normalized=[0.0] * 5,
+        current_dates=["2025-12-25"] * 5,
+        matches=[_frag(0.88) for _ in range(10)],
+        horizon_stats={
+            5: HorizonStats(horizon_days=5, win_rate=0.75, expected_return=0.03, median_return=0.03, avg_max_drawdown=-0.015, profit_factor=3.0, sample_count=10),
+            10: HorizonStats(horizon_days=10, win_rate=0.80, expected_return=0.055, median_return=0.05, avg_max_drawdown=-0.02, profit_factor=3.5, sample_count=10),
+            15: HorizonStats(horizon_days=15, win_rate=0.75, expected_return=0.07, median_return=0.06, avg_max_drawdown=-0.025, profit_factor=3.2, sample_count=10),
+        },
+        primary_horizon=10,
+        passed=True,
+        reasons=[],
+    )
+    g_strong = compute_pattern_winrate_guidance(strong)
+    assert g_strong["grade"] == "S"
+    assert g_strong["score"] >= 75.0
+    assert g_strong["position_scale"] == 1.0
+
+    weak = PatternMatchResult(
+        symbol="TEST",
+        as_of="2026-01-01",
+        window_days=20,
+        current_normalized=[0.0] * 5,
+        current_dates=["2025-12-25"] * 5,
+        matches=[_frag(0.35) for _ in range(4)],
+        horizon_stats={
+            5: HorizonStats(horizon_days=5, win_rate=0.30, expected_return=-0.01, median_return=-0.01, avg_max_drawdown=-0.09, profit_factor=0.6, sample_count=4),
+            10: HorizonStats(horizon_days=10, win_rate=0.35, expected_return=-0.02, median_return=-0.02, avg_max_drawdown=-0.11, profit_factor=0.5, sample_count=4),
+            15: HorizonStats(horizon_days=15, win_rate=0.30, expected_return=-0.03, median_return=-0.03, avg_max_drawdown=-0.12, profit_factor=0.4, sample_count=4),
+        },
+        primary_horizon=10,
+        passed=False,
+        reasons=["win_rate low"],
+    )
+    g_weak = compute_pattern_winrate_guidance(weak)
+    assert g_weak["grade"] == "C"
+    assert g_weak["score"] < 45.0
+    assert g_weak["position_scale"] <= 0.25
+
+    empty = PatternMatchResult(
+        symbol="EMPTY",
+        as_of="2026-01-01",
+        window_days=20,
+        current_normalized=[],
+        current_dates=[],
+        matches=[],
+        horizon_stats={},
+        primary_horizon=10,
+        passed=False,
+        reasons=[],
+    )
+    g_empty = compute_pattern_winrate_guidance(empty)
+    assert g_empty["score"] == 0.0
+    assert g_empty["grade"] == "C"
+    assert g_empty["position_scale"] == 0.0
+
+    df = generate_synthetic_daily_ohlcv("AAPL", bars=400)
+    real_res = find_similar_patterns("AAPL", df, PatternMatchingConfig(use_dtw_rerank=False))
+    g_real = compute_pattern_winrate_guidance(real_res)
+    assert 0.0 <= g_real["score"] <= 100.0
+    assert g_real["grade"] in {"S", "A", "B", "C"}

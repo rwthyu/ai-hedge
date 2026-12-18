@@ -241,6 +241,95 @@ def find_similar_patterns(
     )
 
 
+def compute_pattern_winrate_guidance(result: PatternMatchResult) -> dict:
+    """Compute a deterministic 0-100 win-rate quality score and position sizing guidance."""
+    primary = result.horizon_stats.get(result.primary_horizon) or next(iter(result.horizon_stats.values()), None)
+    if primary is None or primary.sample_count == 0 or not result.matches:
+        return {
+            "score": 0.0,
+            "grade": "C",
+            "weighted_win_rate": 0.0,
+            "avg_similarity": 0.0,
+            "sample_count": 0,
+            "position_scale": 0.0,
+            "position_label": "观望 (0x)",
+            "winrate_hint": "暂无足够历史相似形态样本，建议观望",
+            "breakdown": {
+                "winrate_score": 0.0,
+                "return_score": 0.0,
+                "drawdown_score": 0.0,
+                "confidence_score": 0.0,
+            },
+        }
+
+    weights = {5: 0.25, 10: 0.45, 15: 0.30}
+    w_sum = 0.0
+    wr_sum = 0.0
+    for h, w_val in weights.items():
+        st = result.horizon_stats.get(h)
+        if st is not None and st.sample_count > 0:
+            w_sum += w_val
+            wr_sum += w_val * st.win_rate
+    weighted_wr = (wr_sum / w_sum) if w_sum > 0 else primary.win_rate
+
+    winrate_score = min(40.0, max(0.0, (weighted_wr - 0.30) / 0.45 * 40.0))
+
+    ret_part = min(15.0, max(0.0, primary.expected_return / 0.05 * 15.0))
+    abs_dd = max(0.005, abs(primary.avg_max_drawdown))
+    rr_ratio = primary.expected_return / abs_dd
+    rr_part = min(10.0, max(0.0, rr_ratio / 1.5 * 10.0))
+    return_score = ret_part + rr_part
+
+    h10 = result.horizon_stats.get(10) or primary
+    drawdown_score = min(20.0, max(0.0, (0.10 - abs(h10.avg_max_drawdown)) / 0.08 * 20.0))
+
+    sample_cnt = len(result.matches)
+    avg_sim = float(np.mean([m.similarity_score for m in result.matches]))
+    sample_pts = min(7.0, sample_cnt / 10.0 * 7.0)
+    sim_pts = min(8.0, max(0.0, (avg_sim - 0.35) / 0.50 * 8.0))
+    confidence_score = sample_pts + sim_pts
+
+    total_score = round(min(100.0, max(0.0, winrate_score + return_score + drawdown_score + confidence_score)), 1)
+
+    if total_score >= 75.0:
+        grade = "S"
+        position_scale = 1.0
+        position_label = "满配标准仓 (1.0x)"
+        winrate_hint = "历史相似形态多周期胜率与盈亏比俱佳，支持按信号正常建仓"
+    elif total_score >= 60.0:
+        grade = "A"
+        position_scale = 0.85
+        position_label = "常规偏强仓 (0.75x~1.0x)"
+        winrate_hint = "相似形态胜率占优、回撤可控，建议正常偏稳仓位参与"
+    elif total_score >= 45.0:
+        grade = "B"
+        position_scale = 0.5
+        position_label = "半仓试探 (0.5x)"
+        winrate_hint = "相似形态胜率一般或存在一定回撤压力，建议半仓试探并严守止损"
+    else:
+        grade = "C"
+        position_scale = 0.0 if total_score < 30.0 else 0.25
+        position_label = "观望 (0x)" if total_score < 30.0 else "极轻仓观察 (0.25x)"
+        winrate_hint = "历史相似形态胜率/盈亏比偏弱，建议观望或仅极轻仓观察"
+
+    return {
+        "score": total_score,
+        "grade": grade,
+        "weighted_win_rate": round(float(weighted_wr), 4),
+        "avg_similarity": round(avg_sim, 4),
+        "sample_count": sample_cnt,
+        "position_scale": position_scale,
+        "position_label": position_label,
+        "winrate_hint": winrate_hint,
+        "breakdown": {
+            "winrate_score": round(winrate_score, 1),
+            "return_score": round(return_score, 1),
+            "drawdown_score": round(drawdown_score, 1),
+            "confidence_score": round(confidence_score, 1),
+        },
+    }
+
+
 def run_walk_forward_backtest(
     daily_map: dict[str, pd.DataFrame],
     benchmark_df: pd.DataFrame,

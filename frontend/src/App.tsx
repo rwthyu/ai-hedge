@@ -354,6 +354,7 @@ export const App: React.FC = () => {
             onOpenChart={handleOpenChart}
             onSignalEnqueued={refreshAll}
             onOpenExecution={(sym) => handleNavigate('execution', sym)}
+            onOpenPattern={(sym) => handleNavigate('pattern', sym)}
           />
         )}
         {tab === 'config' && (

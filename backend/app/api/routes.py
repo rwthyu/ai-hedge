@@ -16,7 +16,7 @@ from app.core.custom_indicators import CustomIndicatorError
 from app.core.data_loader import BUILTIN_METADATA, evaluate_liquidity_filter
 from app.core.etf_sleeve import EtfSleeveError, EtfSleeveManager, compute_us_market_temperature
 from app.core.indicators import build_technical_snapshot, compute_indicators_df
-from app.core.pattern_matcher import find_similar_patterns
+from app.core.pattern_matcher import compute_pattern_winrate_guidance, find_similar_patterns
 from app.core.rule_engine import (
     discover_strategy_plugins,
     evaluate_position_rules,
@@ -101,7 +101,8 @@ def get_symbol_similarity(symbol: str, request: Request):
     loader = request.app.state.data_loader
     df = loader.load_daily_ohlcv(sym)
     try:
-        return find_similar_patterns(sym, df, cfg.pattern_matching)
+        res = find_similar_patterns(sym, df, cfg.pattern_matching)
+        return {**res.model_dump(), "winrate_guidance": compute_pattern_winrate_guidance(res)}
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
