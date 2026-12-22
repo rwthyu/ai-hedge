@@ -119,7 +119,7 @@ intraday_timing:
   atr_period: 14
   initial_stop_mode: hybrid_structure_atr
   min_stop_atr_mult: 1.0
-  max_stop_atr_mult: 2.5
+  max_stop_atr_mult: 3.0
   breakeven_trigger_r: 1.0
   scale_out_trigger_r: 2.0
   scale_out_fraction: 0.5
@@ -216,6 +216,11 @@ champion_tracks:
   macro_macd_timeframe: weekly
   min_pattern_winrate_score: 0.0
   o1_initial_size_scale: 0.6
+  require_ma50_gt_ma200: true
+  rs_top_pct: 0.15
+  stop_atr_mult: 3.0
+  enable_breakeven_stop: false
+  idle_cash_mode: spy_bull_only
   slot_cap_bull: 6
   slot_cap_neutral: 5
   slot_cap_bear: 4

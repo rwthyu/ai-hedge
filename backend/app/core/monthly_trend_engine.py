@@ -306,6 +306,8 @@ def evaluate_daily_ma20_50_entry(
     monthly_info: dict[str, Any],
     lookback_days: int = 5,
     pullback_window_days: int = 35,
+    stop_atr_mult: float = 3.0,
+    enable_breakeven_stop: bool = False,
 ) -> dict[str, Any] | None:
     """
     Evaluate Champion two-mode daily entry after Monthly MACD filter:
@@ -417,7 +419,7 @@ def evaluate_daily_ma20_50_entry(
     else:
         return None
 
-    init_stop = round(max(0.01, last_c - 2.0 * atr14), 2)
+    init_stop = round(max(0.01, last_c - stop_atr_mult * atr14), 2)
     stop_pct = round(init_stop / max(last_c, 1e-6) - 1.0, 4)
     one_r = round(max(last_c - init_stop, 0.01), 2)
     be_price = round(last_c + 2.0 * one_r, 2)
@@ -445,8 +447,10 @@ def evaluate_daily_ma20_50_entry(
         "tier_label": tier_label,
         "size_scale": size_scale,
         "initial_stop_price": init_stop,
+        "stop_atr_mult": round(float(stop_atr_mult), 2),
         "stop_pct": stop_pct,
         "one_r": one_r,
+        "breakeven_enabled": bool(enable_breakeven_stop),
         "breakeven_trigger_price": be_price,
         "high_volatility_warning": abs(stop_pct) > 0.08,
         "pullback_buy_zone": f"${round(ma20_now * 1.00, 2):.2f} ~ ${round(ma20_now * 1.04, 2):.2f}",
@@ -470,8 +474,10 @@ def _build_track_entry_payload(
     entry_tier: str,
     tier_label: str,
     size_scale: float = 1.0,
+    stop_atr_mult: float = 3.0,
+    enable_breakeven_stop: bool = False,
 ) -> dict[str, Any]:
-    """Build standardized match dict for B1/O1 entry tracks with 2xATR stop and +2.0R breakeven."""
+    """Build standardized match dict for B1/O1 entry tracks with configurable ATR stop."""
     close = daily_df["close"].astype(float)
     high = daily_df["high"].astype(float)
     low = daily_df["low"].astype(float)
@@ -498,7 +504,7 @@ def _build_track_entry_payload(
     adv_usd = float((close * vol).tail(20).mean())
     dist20 = (last_c / max(ma20_now, 1e-6)) - 1.0
 
-    init_stop = round(max(0.01, last_c - 2.0 * atr14), 2)
+    init_stop = round(max(0.01, last_c - stop_atr_mult * atr14), 2)
     stop_pct = round(init_stop / max(last_c, 1e-6) - 1.0, 4)
     one_r = round(max(last_c - init_stop, 0.01), 2)
     be_price = round(last_c + 2.0 * one_r, 2)
@@ -526,8 +532,10 @@ def _build_track_entry_payload(
         "tier_label": tier_label,
         "size_scale": size_scale,
         "initial_stop_price": init_stop,
+        "stop_atr_mult": round(float(stop_atr_mult), 2),
         "stop_pct": stop_pct,
         "one_r": one_r,
+        "breakeven_enabled": bool(enable_breakeven_stop),
         "breakeven_trigger_price": be_price,
         "high_volatility_warning": abs(stop_pct) > 0.08,
         "pullback_buy_zone": f"${round(last_c * 0.99, 2):.2f} ~ ${round(last_c * 1.02, 2):.2f}",
@@ -547,6 +555,8 @@ def evaluate_bb_squeeze_breakout_entry(
     daily_df: pd.DataFrame,
     spy_ret_126: float,
     monthly_info: dict[str, Any],
+    stop_atr_mult: float = 3.0,
+    enable_breakeven_stop: bool = False,
 ) -> dict[str, Any] | None:
     """
     Track B1: Bollinger Squeeze (width <= 120d 40th pct) + High-Volume 20-Day High Breakout.
@@ -592,6 +602,8 @@ def evaluate_bb_squeeze_breakout_entry(
         entry_tier="bb_squeeze_breakout",
         tier_label="布林收口突破20新高(B1)",
         size_scale=1.0,
+        stop_atr_mult=stop_atr_mult,
+        enable_breakeven_stop=enable_breakeven_stop,
     )
 
 
@@ -600,6 +612,8 @@ def evaluate_obos_oversold_entry(
     spy_ret_126: float,
     monthly_info: dict[str, Any],
     o1_size_scale: float = 0.60,
+    stop_atr_mult: float = 3.0,
+    enable_breakeven_stop: bool = False,
 ) -> dict[str, Any] | None:
     """
     Track O1: OBOS 55d oversold rebound (obos_trend crosses above 20 and Close > MA10) under A_M3.
@@ -628,6 +642,8 @@ def evaluate_obos_oversold_entry(
         entry_tier="obos_oversold_bounce",
         tier_label=f"OBOS超卖黄金坑(O1·{o1_size_scale:.1f}x首仓)",
         size_scale=round(float(o1_size_scale), 2),
+        stop_atr_mult=stop_atr_mult,
+        enable_breakeven_stop=enable_breakeven_stop,
     )
 
 
@@ -1347,6 +1363,11 @@ async def scan_sp500_ndx100_monthly_trend(
     macro_macd_tf = str(getattr(tracks_cfg, "macro_macd_timeframe", "monthly") or "monthly")
     min_pat_score = float(getattr(tracks_cfg, "min_pattern_winrate_score", 0.0) or 0.0)
     o1_size_scale = float(getattr(tracks_cfg, "o1_initial_size_scale", 0.60) or 0.60)
+    require_ma50_gt_ma200 = bool(getattr(tracks_cfg, "require_ma50_gt_ma200", True))
+    rs_top_pct = float(getattr(tracks_cfg, "rs_top_pct", 0.15) or 0.15)
+    stop_atr_mult = float(getattr(tracks_cfg, "stop_atr_mult", 3.0) or 3.0)
+    enable_breakeven_stop = bool(getattr(tracks_cfg, "enable_breakeven_stop", False))
+    idle_cash_mode = str(getattr(tracks_cfg, "idle_cash_mode", "spy_bull_only") or "spy_bull_only")
     slot_caps = {
         "bull": min(int(getattr(tracks_cfg, "slot_cap_bull", 6) or 6), cfg.risk_execution.max_open_positions),
         "neutral": min(int(getattr(tracks_cfg, "slot_cap_neutral", 5) or 5), cfg.risk_execution.max_open_positions),
@@ -1453,6 +1474,23 @@ async def scan_sp500_ndx100_monthly_trend(
     raw_pool: dict[str, tuple[dict[str, Any], pd.DataFrame]] = {}
     raw_matches: list[tuple[dict[str, Any], pd.DataFrame]] = []
 
+    # Precompute cross-sectional 6M RS cutoff across L0-liquid universe (strictly causal)
+    rs_cutoff: float | None = None
+    if 0.0 < rs_top_pct < 1.0:
+        valid_rs_vals: list[float] = []
+        for _sym, _df in df_map.items():
+            if len(_df) < 200:
+                continue
+            _c = _df["close"].astype(float)
+            _v = _df["volume"].astype(float)
+            _lc = float(_c.iloc[-1])
+            _adv = float((_c * _v).tail(20).mean())
+            if _adv >= min_adv_m * 1e6 and _lc >= cfg.liquidity_filters.min_price_usd:
+                _r126 = float(_lc / float(_c.iloc[-127]) - 1.0)
+                valid_rs_vals.append(_r126 - spy_ret_126)
+        if len(valid_rs_vals) >= 20:
+            rs_cutoff = float(np.quantile(valid_rs_vals, 1.0 - rs_top_pct))
+
     for sym, df in df_map.items():
         if len(df) < 400:
             continue
@@ -1461,6 +1499,17 @@ async def scan_sp500_ndx100_monthly_trend(
         last_c = float(close_s.iloc[-1])
         adv_usd = float((close_s * vol_s).tail(20).mean())
         if adv_usd < min_adv_m * 1e6 or last_c < cfg.liquidity_filters.min_price_usd:
+            continue
+
+        ma20_now = float(close_s.rolling(20).mean().iloc[-1])
+        ma50_now = float(close_s.rolling(50).mean().iloc[-1])
+        ma200_now = float(close_s.rolling(200, min_periods=200).mean().iloc[-1])
+        if require_ma50_gt_ma200 and (np.isnan(ma200_now) or not (ma50_now > ma200_now and last_c > ma200_now)):
+            continue
+
+        ret_126 = float(last_c / float(close_s.iloc[-127]) - 1.0) if len(close_s) > 127 else 0.0
+        rs_6m = round(ret_126 - spy_ret_126, 4)
+        if rs_cutoff is not None and rs_6m < rs_cutoff:
             continue
 
         m_info = (
@@ -1476,11 +1525,7 @@ async def scan_sp500_ndx100_monthly_trend(
         if grade == "B_M4" and not effective_allow_m4:
             continue
 
-        ma20_now = float(close_s.rolling(20).mean().iloc[-1])
-        ma50_now = float(close_s.rolling(50).mean().iloc[-1])
         dist20 = (last_c / max(ma20_now, 1e-6)) - 1.0
-        ret_126 = float(last_c / float(close_s.iloc[-127]) - 1.0) if len(close_s) > 127 else 0.0
-        rs_6m = round(ret_126 - spy_ret_126, 4)
         c_meta = constituents.get(sym, {"name": sym, "sector": "", "indices": ["SP500"]})
 
         # Step 1 Pool candidate: Monthly MACD passed + daily bullish structure (Close > MA50 and MA20 > MA50)
@@ -1511,15 +1556,25 @@ async def scan_sp500_ndx100_monthly_trend(
                 monthly_info=m_info,
                 lookback_days=lookback_days,
                 pullback_window_days=pullback_window_days,
+                stop_atr_mult=stop_atr_mult,
+                enable_breakeven_stop=enable_breakeven_stop,
             )
         if cand is None and "B1" in allowed_tracks:
-            cand = evaluate_bb_squeeze_breakout_entry(df, spy_ret_126=spy_ret_126, monthly_info=m_info)
+            cand = evaluate_bb_squeeze_breakout_entry(
+                df,
+                spy_ret_126=spy_ret_126,
+                monthly_info=m_info,
+                stop_atr_mult=stop_atr_mult,
+                enable_breakeven_stop=enable_breakeven_stop,
+            )
         if cand is None and "O1" in allowed_tracks:
             cand = evaluate_obos_oversold_entry(
                 df,
                 spy_ret_126=spy_ret_126,
                 monthly_info=m_info,
                 o1_size_scale=o1_size_scale,
+                stop_atr_mult=stop_atr_mult,
+                enable_breakeven_stop=enable_breakeven_stop,
             )
         if cand is not None:
             cand["symbol"] = sym
@@ -1791,19 +1846,20 @@ async def scan_sp500_ndx100_monthly_trend(
     cur_exp_pct = round(current_invested / max(risk_status.equity, 1.0), 4)
     deployable_usd = round(max(0.0, risk_status.equity * effective_max_exposure_pct - current_invested), 2)
     idle_cash_usd = round(max(0.0, risk_status.equity - current_invested), 2)
+    idle_target_sym = "SPY" if (idle_cash_mode == "spy_bull_only" and spy_above_ma200) else "SGOV"
     if macro_regime == "bull" and market_risk["level"] == "low":
         idle_guidance = (
             f"严格牛市且大盘低风险：总仓位上限放宽至 {effective_max_exposure_pct:.0%}（剩余个股可配额度 ${deployable_usd:,.0f}），"
-            f"未配置资金建议停泊 SGOV 消除现金拖累。"
+            f"未配置资金建议停泊 {idle_target_sym} 消除现金拖累。"
         )
     elif market_risk["level"] in ("elevated", "high"):
         idle_guidance = (
             f"敏感风险预警({market_risk['level'].upper()})：动态仓位上限已自动收紧至 {effective_max_exposure_pct:.0%}，"
-            f"超额闲置现金 (${idle_cash_usd:,.0f}) 建议停泊 SGOV 防御。"
+            f"超额闲置现金 (${idle_cash_usd:,.0f}) 建议停泊 {idle_target_sym}。"
         )
     else:
         idle_guidance = (
-            f"当前宏观({macro_regime})仓位上限 {effective_max_exposure_pct:.0%}，闲置现金 ${idle_cash_usd:,.0f} 建议停泊 SGOV。"
+            f"当前宏观({macro_regime})仓位上限 {effective_max_exposure_pct:.0%}，闲置现金 ${idle_cash_usd:,.0f} 建议停泊 {idle_target_sym}。"
         )
     idle_cash_summary = {
         "equity": round(risk_status.equity, 2),
@@ -1812,6 +1868,8 @@ async def scan_sp500_ndx100_monthly_trend(
         "effective_max_exposure_pct": effective_max_exposure_pct,
         "deployable_stock_usd": deployable_usd,
         "idle_cash_usd": idle_cash_usd,
+        "idle_cash_mode": idle_cash_mode,
+        "idle_target_symbol": idle_target_sym,
         "guidance": idle_guidance,
     }
 
@@ -1933,10 +1991,12 @@ def build_monthly_trend_chart_overlay(
     daily_df: pd.DataFrame,
     allow_m4: bool = True,
     enable_b1_o1: bool = False,
+    stop_atr_mult: float = 3.0,
+    enable_breakeven_stop: bool = False,
 ) -> dict[str, Any]:
     """
     Build strictly causal Monthly MACD (M3/M4) + Daily MA20/50 Buy/Sell markers,
-    stepped Stop-Loss lines (2xATR initial -> +2.0R breakeven -> MA20<MA50 exit),
+    stepped Stop-Loss lines (3xATR initial -> optional +2.0R breakeven -> MA20<MA50 exit),
     and click-to-inspect historical win rate & profit factor statistics for the main chart.
     """
     if daily_df is None or len(daily_df) < 60:
@@ -2051,10 +2111,10 @@ def build_monthly_trend_chart_overlay(
 
             if l_val <= cur_stop:
                 exit_price = round(min(o_val, cur_stop), 2)
-                exit_reason = "保本止损" if cur_stop >= entry_p - 1e-6 else "2×ATR 初始止损"
+                exit_reason = "保本止损" if cur_stop >= entry_p - 1e-6 else f"{stop_atr_mult:.1f}×ATR 初始止损"
                 is_stop = True
             else:
-                if h_val >= entry_p + 2.0 * one_r and cur_stop < entry_p:
+                if enable_breakeven_stop and h_val >= entry_p + 2.0 * one_r and cur_stop < entry_p:
                     cur_stop = round(entry_p, 2)
                     active_trade["current_stop"] = cur_stop
                     active_trade["breakeven_reached"] = True
@@ -2181,7 +2241,7 @@ def build_monthly_trend_chart_overlay(
         if trigger_tier is not None:
             entry_p = round(c_val, 2)
             a_val = max(float(atr14[i]), entry_p * 0.005)
-            init_stop = round(max(0.01, entry_p - 2.0 * a_val), 2)
+            init_stop = round(max(0.01, entry_p - stop_atr_mult * a_val), 2)
             one_r = round(max(entry_p - init_stop, 0.01), 2)
             be_price = round(entry_p + 2.0 * one_r, 2)
 

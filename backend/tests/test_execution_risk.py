@@ -1106,6 +1106,67 @@ def test_o1_conservative_initial_sizing_and_ssot_slot_caps():
     assert slot_budget["max_positions"] == 6
 
 
+def test_champion_v2_config_stop_and_idle_routing():
+    import numpy as np
+    import pandas as pd
+    from app.core.monthly_trend_engine import (
+        build_monthly_trend_chart_overlay,
+        evaluate_obos_oversold_entry,
+    )
+    from app.schemas.models import ChampionTracksConfig
+
+    cfg = ChampionTracksConfig()
+    assert cfg.require_ma50_gt_ma200 is True
+    assert cfg.rs_top_pct == 0.15
+    assert cfg.stop_atr_mult == 3.0
+    assert cfg.enable_breakeven_stop is False
+    assert cfg.idle_cash_mode == "spy_bull_only"
+
+    idx = pd.date_range("2025-01-01", periods=80, freq="B")
+    prices = np.concatenate([
+        np.linspace(150.0, 160.0, 35),
+        np.linspace(158.0, 100.0, 42),
+        np.array([100.0, 100.0, 136.0]),
+    ])
+    df = pd.DataFrame(
+        {
+            "open": prices * 0.995,
+            "high": prices * 1.01,
+            "low": prices * 0.99,
+            "close": prices,
+            "volume": np.full(80, 3_000_000.0),
+        },
+        index=idx,
+    )
+    res_3atr = evaluate_obos_oversold_entry(
+        df,
+        spy_ret_126=0.05,
+        monthly_info={"grade": "A_M3", "label": "A级"},
+        o1_size_scale=0.60,
+        stop_atr_mult=3.0,
+        enable_breakeven_stop=False,
+    )
+    res_2atr = evaluate_obos_oversold_entry(
+        df,
+        spy_ret_126=0.05,
+        monthly_info={"grade": "A_M3", "label": "A级"},
+        o1_size_scale=0.60,
+        stop_atr_mult=2.0,
+        enable_breakeven_stop=True,
+    )
+    assert res_3atr is not None and res_2atr is not None
+    assert res_3atr["stop_atr_mult"] == 3.0
+    assert res_3atr["breakeven_enabled"] is False
+    assert res_3atr["initial_stop_price"] < res_2atr["initial_stop_price"]
+
+    # Overlay respects stop_atr_mult and enable_breakeven_stop=False without error
+    overlay = build_monthly_trend_chart_overlay(
+        df, allow_m4=True, enable_b1_o1=True, stop_atr_mult=3.0, enable_breakeven_stop=False
+    )
+    assert isinstance(overlay, dict)
+
+
+
 
 
 

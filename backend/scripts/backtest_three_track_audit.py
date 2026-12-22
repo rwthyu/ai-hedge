@@ -83,6 +83,7 @@ def _precompute_symbol(df: pd.DataFrame) -> dict[str, np.ndarray]:
     ma10 = close.rolling(10, min_periods=10).mean()
     ma20 = close.rolling(20, min_periods=20).mean()
     ma50 = close.rolling(50, min_periods=50).mean()
+    ma200 = close.rolling(200, min_periods=200).mean()
     vol_ma20 = vol.rolling(20, min_periods=20).mean()
     vol_ratio = (vol / vol_ma20.replace(0.0, np.nan)).fillna(1.0)
     adv = (close * vol).rolling(20, min_periods=20).mean().fillna(0.0)
@@ -137,6 +138,7 @@ def _precompute_symbol(df: pd.DataFrame) -> dict[str, np.ndarray]:
         "ma10": ma10.to_numpy(dtype=float),
         "ma20": ma20.to_numpy(dtype=float),
         "ma50": ma50.to_numpy(dtype=float),
+        "ma200": ma200.to_numpy(dtype=float),
         "vol_ratio": vol_ratio.to_numpy(dtype=float),
         "adv": adv.to_numpy(dtype=float),
         "atr14": atr14.to_numpy(dtype=float),
@@ -158,17 +160,23 @@ def run_scenario(
     sector_map: dict[str, str],
     *,
     cost_bps_rt: float = 12.0,
-    enforce_sector_cap: bool = False,
+    enforce_sector_cap: bool = True,
     max_sector_pct: float = 0.30,
     max_per_sector: int = 2,
-    o1_size_scale: float = 1.0,
+    o1_size_scale: float = 0.6,
     max_positions: int = 6,
+    require_ma50_gt_ma200: bool = True,
+    rs_top_pct: float | None = 0.15,
+    stop_atr_mult: float = 3.0,
+    enable_breakeven_stop: bool = False,
+    idle_mode: str = "spy_bull_only",
 ) -> dict[str, Any]:
     dates = spy_df.index
     spy_c = spy_df["close"].astype(float)
     spy_ma50 = spy_c.rolling(50, min_periods=50).mean()
     spy_ma200 = spy_c.rolling(200, min_periods=200).mean()
     spy_ret126 = (spy_c / spy_c.shift(126) - 1.0).fillna(0.0)
+    spy_daily_ret = spy_c.pct_change().fillna(0.0).to_numpy(dtype=float)
     vix_c = vix_df["close"].astype(float).reindex(dates, method="ffill") if vix_df is not None else None
 
     # Map each symbol's date -> local row index for O(1) lookup
@@ -183,6 +191,8 @@ def run_scenario(
     closed_trades: list[dict[str, Any]] = []
     cost_half = (cost_bps_rt / 10_000.0) / 2.0
     idle_daily_rate = 0.025 / 252.0  # Conservative short-term Treasury park proxy (SHY/SGOV)
+    spy_switch_cost = 0.0005  # 5 bps one-way ETF switch friction
+    prev_idle_in_spy = False
 
     for di in range(210, len(dates)):
         dt = dates[di]
@@ -200,8 +210,14 @@ def run_scenario(
         mkt_lvl = "high" if vix_val >= 25.0 else ("elevated" if vix_val >= 20.0 else "low")
         exp_cap = resolve_dynamic_exposure_cap(regime, mkt_lvl, base_cap=0.70, bull_cap=0.90)
 
-        # Idle cash accrual
-        cash *= 1.0 + idle_daily_rate
+        # Idle cash accrual (strictly causal: previous close vs MA200 decides today's idle sleeve)
+        prev_sc = float(spy_c.iloc[di - 1])
+        prev_sm200 = float(spy_ma200.iloc[di - 1])
+        idle_in_spy = (idle_mode == "spy_bull_only" and prev_sc > prev_sm200)
+        if idle_in_spy != prev_idle_in_spy and cash > 0:
+            cash *= 1.0 - spy_switch_cost
+        prev_idle_in_spy = idle_in_spy
+        cash *= (1.0 + spy_daily_ret[di]) if idle_in_spy else (1.0 + idle_daily_rate)
 
         # 1. Manage open positions (stop / +2R breakeven / MA20<MA50 exit)
         to_close: list[tuple[str, float, str]] = []
@@ -219,7 +235,7 @@ def run_scenario(
                 exit_p = min(o_v, cur_stop)
                 to_close.append((sym, exit_p, "stop"))
             else:
-                if h_v >= pos["entry_price"] + 2.0 * pos["one_r"] and cur_stop < pos["entry_price"]:
+                if enable_breakeven_stop and h_v >= pos["entry_price"] + 2.0 * pos["one_r"] and cur_stop < pos["entry_price"]:
                     pos["stop"] = pos["entry_price"]
                 if pos["ever_ma20_gt_ma50"] and ma20_v < ma50_v:
                     to_close.append((sym, c_v, "ma_cross"))
@@ -257,15 +273,39 @@ def run_scenario(
         if len(positions) >= max_positions:
             continue
 
+        rs_cutoff = -1e9
+        if rs_top_pct is not None and 0.0 < rs_top_pct < 1.0:
+            valid_rs = []
+            for sym, f in stock_feats.items():
+                idx = date_pos[sym].get(dt)
+                if idx is None or idx < 200:
+                    continue
+                if f["close"][idx] >= 10.0 and f["adv"][idx] >= 50_000_000.0:
+                    valid_rs.append(float(f["ret126"][idx]) - s_r126)
+            if len(valid_rs) >= 20:
+                rs_cutoff = float(np.quantile(valid_rs, 1.0 - rs_top_pct))
+
         cands: list[dict[str, Any]] = []
         for sym, f in stock_feats.items():
             if sym in positions:
                 continue
             idx = date_pos[sym].get(dt)
-            if idx is None or idx < 130:
+            if idx is None or idx < 200:
                 continue
             c_v = f["close"][idx]
             if c_v < 10.0 or f["adv"][idx] < 50_000_000.0:
+                continue
+
+            ma10_v, ma20_v, ma50_v, ma200_v = f["ma10"][idx], f["ma20"][idx], f["ma50"][idx], f["ma200"][idx]
+            if np.isnan(ma20_v) or np.isnan(ma50_v) or np.isnan(ma200_v):
+                continue
+            if ma20_v < ma50_v:
+                pending_oh_gc[sym] = -999
+            if require_ma50_gt_ma200 and not (ma50_v > ma200_v and c_v > ma200_v):
+                continue
+
+            rs6m = float(f["ret126"][idx]) - s_r126
+            if rs_top_pct is not None and rs6m < rs_cutoff:
                 continue
 
             is_m3 = bool(f["is_m3"][idx])
@@ -273,12 +313,6 @@ def run_scenario(
             if not (is_m3 or (allow_m4 and is_m4)):
                 continue
             m_grade = "A_M3" if is_m3 else "B_M4"
-
-            ma10_v, ma20_v, ma50_v = f["ma10"][idx], f["ma20"][idx], f["ma50"][idx]
-            if np.isnan(ma20_v) or np.isnan(ma50_v):
-                continue
-            if ma20_v < ma50_v:
-                pending_oh_gc[sym] = -999
 
             dist20 = c_v / max(ma20_v, 1e-6) - 1.0
             rsi_v = f["rsi14"][idx]
@@ -311,7 +345,7 @@ def run_scenario(
 
             if track is not None:
                 atr_v = max(float(f["atr14"][idx]), c_v * 0.005)
-                stop_p = max(0.01, c_v - 2.0 * atr_v)
+                stop_p = max(0.01, c_v - stop_atr_mult * atr_v)
                 cands.append(
                     {
                         "symbol": sym,
@@ -420,12 +454,14 @@ def run_scenario(
     loss_all = [abs(t["pnl_usd"]) for t in closed_trades if t["pnl_usd"] < 0]
     pf_all = (sum(wins_all) / sum(loss_all)) if loss_all else 0.0
 
+    calmar = cagr / abs(max_dd) if max_dd < 0 else 0.0
     return {
         "years": round(years, 2),
         "total_return_pct": round(total_ret * 100, 2),
         "cagr_pct": round(cagr * 100, 2),
         "max_dd_pct": round(max_dd * 100, 2),
         "sharpe": round(sharpe, 2),
+        "calmar": round(calmar, 2),
         "trades": len(closed_trades),
         "win_rate_pct": round((len(wins_all) / len(closed_trades) * 100) if closed_trades else 0.0, 1),
         "profit_factor": round(pf_all, 2),
@@ -467,14 +503,33 @@ def main() -> None:
         )
     print("Per-year stock coverage:", " ".join(f"{y}:{c}" for y, c in yr_counts.items()))
 
+    # Compute SPY Buy & Hold benchmark over exact same window
+    spy_c = spy_df["close"].astype(float).iloc[210:].to_numpy()
+    spy_yrs = len(spy_c) / 252.0
+    spy_tot = spy_c[-1] / spy_c[0] - 1.0
+    spy_cagr = (spy_c[-1] / spy_c[0]) ** (1.0 / spy_yrs) - 1.0
+    spy_dd = float((spy_c / np.maximum.accumulate(spy_c) - 1.0).min())
+    spy_rets = np.diff(spy_c) / spy_c[:-1]
+    spy_sharpe = float(np.mean(spy_rets) / max(np.std(spy_rets), 1e-9) * math.sqrt(252.0))
+    spy_calmar = spy_cagr / abs(spy_dd) if spy_dd < 0 else 0.0
+
     scenarios = [
-        ("1_Baseline_12bps_O1_1.0x", dict(cost_bps_rt=12.0, enforce_sector_cap=False, o1_size_scale=1.0)),
-        ("2_Hardened_12bps_Sec30_O1_0.6x", dict(cost_bps_rt=12.0, enforce_sector_cap=True, o1_size_scale=0.6)),
-        ("3_Stress_30bps_O1_1.0x", dict(cost_bps_rt=30.0, enforce_sector_cap=False, o1_size_scale=1.0)),
-        ("4_Hardened_30bps_Sec30_O1_0.6x", dict(cost_bps_rt=30.0, enforce_sector_cap=True, o1_size_scale=0.6)),
+        ("1_Legacy_Hardened_2ATR_BE_Cash", dict(cost_bps_rt=12.0, enforce_sector_cap=True, o1_size_scale=0.6, require_ma50_gt_ma200=False, rs_top_pct=None, stop_atr_mult=2.0, enable_breakeven_stop=True, idle_mode="cash")),
+        ("2_ChampionV2_Cash_12bps", dict(cost_bps_rt=12.0, enforce_sector_cap=True, o1_size_scale=0.6, require_ma50_gt_ma200=True, rs_top_pct=0.15, stop_atr_mult=3.0, enable_breakeven_stop=False, idle_mode="cash")),
+        ("3_ChampionV2_IdleSPY_12bps", dict(cost_bps_rt=12.0, enforce_sector_cap=True, o1_size_scale=0.6, require_ma50_gt_ma200=True, rs_top_pct=0.15, stop_atr_mult=3.0, enable_breakeven_stop=False, idle_mode="spy_bull_only")),
+        ("4_ChampionV2_IdleSPY_30bps", dict(cost_bps_rt=30.0, enforce_sector_cap=True, o1_size_scale=0.6, require_ma50_gt_ma200=True, rs_top_pct=0.15, stop_atr_mult=3.0, enable_breakeven_stop=False, idle_mode="spy_bull_only")),
     ]
 
-    results = {}
+    results: dict[str, Any] = {
+        "0_SPY_Buy_and_Hold": {
+            "years": round(spy_yrs, 2),
+            "total_return_pct": round(spy_tot * 100, 2),
+            "cagr_pct": round(spy_cagr * 100, 2),
+            "max_dd_pct": round(spy_dd * 100, 2),
+            "sharpe": round(spy_sharpe, 2),
+            "calmar": round(spy_calmar, 2),
+        }
+    }
     for name, kwargs in scenarios:
         res = run_scenario(spy_df, vix_df, stock_feats, sector_map, **kwargs)
         results[name] = res

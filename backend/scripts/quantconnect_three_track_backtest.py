@@ -36,9 +36,13 @@ class ThreeTrackChampionSurvivorshipFree(QCAlgorithm):
     MAX_SECTOR_PCT = 0.30
     MAX_PER_SECTOR = 2
     O1_SIZE_SCALE = 0.60            # O1 超卖保守首仓（对照原版可改为 1.0）
+    REQUIRE_MA50_GT_MA200 = True    # 个股 Stage-2 多头排列硬门槛（MA50 > MA200 & Close > MA200）
+    RS_TOP_PCT = 0.15               # 仅取全池 6 个月相对强弱 RS 前 15% 真龙头（1.0 关闭）
+    STOP_ATR_MULT = 3.0             # 初始止损放宽至 3×ATR（原 2×ATR）
+    ENABLE_BE_STOP = False          # 关闭过早 +2R 硬保本止损，保留 MA20<MA50 趋势离场
     MAX_OPEN_POSITIONS = 6
     ALLOW_BEAR_O1 = True            # 熊市是否放行 O1（可改为 False 对照）
-    PARK_IDLE_IN_SHY = True         # 闲置资金是否停泊 SHY
+    IDLE_MODE = "spy_bull_only"     # "spy_bull_only" (SPY>MA200停泊SPY，熊市切SHY) | "shy" | "none"
     # ====================================================================
 
     def Initialize(self):
@@ -221,7 +225,7 @@ class ThreeTrackChampionSurvivorshipFree(QCAlgorithm):
                 self._record_close(sym, min(o_v, cur_stop), "stop")
                 continue
 
-            if h_v >= meta["entry_price"] + 2.0 * meta["one_r"] and cur_stop < meta["entry_price"]:
+            if self.ENABLE_BE_STOP and h_v >= meta["entry_price"] + 2.0 * meta["one_r"] and cur_stop < meta["entry_price"]:
                 meta["stop"] = meta["entry_price"]
 
             if meta["ever_ma20_gt_ma50"] and ma20_v < ma50_v:
@@ -236,6 +240,23 @@ class ThreeTrackChampionSurvivorshipFree(QCAlgorithm):
         invested_stocks = sum(float(self.Portfolio[s].HoldingsValue) for s in open_stock_syms)
 
         if len(open_stock_syms) < slot_cap and allowed_tracks:
+            # 横截面 6M RS 前 RS_TOP_PCT 阈值（严格因果）
+            rs_cutoff = -1e9
+            if 0.0 < self.RS_TOP_PCT < 1.0:
+                valid_rs = []
+                for sym in list(self.ActiveSecurities.Keys):
+                    if sym in (self.spy, self.shy):
+                        continue
+                    buf = self.bars.get(sym)
+                    if not buf or len(buf) < 200:
+                        continue
+                    closes_tmp = np.array([b[4] for b in buf], dtype=float)
+                    vols_tmp = np.array([b[5] for b in buf], dtype=float)
+                    if closes_tmp[-1] >= 10.0 and float(np.mean(closes_tmp[-20:] * vols_tmp[-20:])) >= 50_000_000.0:
+                        valid_rs.append((float(closes_tmp[-1]) / float(closes_tmp[-127]) - 1.0) - spy_ret126)
+                if len(valid_rs) >= 20:
+                    rs_cutoff = float(np.quantile(valid_rs, 1.0 - self.RS_TOP_PCT))
+
             candidates = []
             for sym in list(self.ActiveSecurities.Keys):
                 if sym in (self.spy, self.shy) or sym in open_stock_syms:
@@ -249,7 +270,7 @@ class ThreeTrackChampionSurvivorshipFree(QCAlgorithm):
                 buf = self.bars.get(sym)
                 if not buf or len(buf) < 400:
                     continue
-                cand = self._evaluate_symbol(sym, buf, spy_ret126, allow_m4, allowed_tracks)
+                cand = self._evaluate_symbol(sym, buf, spy_ret126, allow_m4, allowed_tracks, rs_cutoff=rs_cutoff)
                 if cand is not None:
                     candidates.append(cand)
 
@@ -286,16 +307,17 @@ class ThreeTrackChampionSurvivorshipFree(QCAlgorithm):
                         if sec_cnt + 1 > self.MAX_PER_SECTOR or (sec_val + cost) / max(equity, 1.0) > self.MAX_SECTOR_PCT:
                             continue
 
-                # 若现金不足且持有 SHY，先卖出对应 SHY 腾出现金（严禁融资）
+                # 若现金不足且持有闲置 ETF（SPY/SHY），先卖出对应份额腾出现金（严禁融资）
                 free_cash = float(self.Portfolio.Cash)
-                if cost > free_cash and self.PARK_IDLE_IN_SHY and self.Portfolio[self.shy].Invested:
-                    shy_px = float(self.Securities[self.shy].Price)
-                    if shy_px > 0:
-                        need_shy = int(np.ceil((cost - free_cash + 500.0) / shy_px))
-                        sell_shy = min(need_shy, int(self.Portfolio[self.shy].Quantity))
-                        if sell_shy > 0:
-                            self.MarketOrder(self.shy, -sell_shy, tag="RedeemSHY")
-                            free_cash += sell_shy * shy_px
+                for idle_sym in (self.spy, self.shy):
+                    if cost > free_cash and self.Portfolio[idle_sym].Invested:
+                        idle_px = float(self.Securities[idle_sym].Price)
+                        if idle_px > 0:
+                            need_qty = int(np.ceil((cost - free_cash + 500.0) / idle_px))
+                            sell_qty = min(need_qty, int(self.Portfolio[idle_sym].Quantity))
+                            if sell_qty > 0:
+                                self.MarketOrder(idle_sym, -sell_qty, tag=f"Redeem_{idle_sym.Value}")
+                                free_cash += sell_qty * idle_px
 
                 if cost > free_cash:
                     continue
@@ -312,18 +334,23 @@ class ThreeTrackChampionSurvivorshipFree(QCAlgorithm):
                 open_stock_syms.append(sym)
                 invested_stocks += cost
 
-        # 3) 闲置资金自动停泊 SHY（保留 2% 现金缓冲）
-        if self.PARK_IDLE_IN_SHY and self.Securities[self.shy].IsTradable:
-            shy_px = float(self.Securities[self.shy].Price)
-            free_cash = float(self.Portfolio.Cash)
-            buffer_cash = equity * 0.02
-            if shy_px > 0 and free_cash > buffer_cash + 2000.0:
-                buy_shy = int((free_cash - buffer_cash) / shy_px)
-                if buy_shy > 0:
-                    self.MarketOrder(self.shy, buy_shy, tag="ParkSHY")
+        # 3) 闲置资金自动停泊：spy_bull_only 模式下 SPY>MA200 停泊 SPY，熊市自动切回 SHY（保留 2% 现金缓冲）
+        if self.IDLE_MODE in ("spy_bull_only", "shy"):
+            target_idle = self.spy if (self.IDLE_MODE == "spy_bull_only" and spy_c > spy_ma200) else self.shy
+            other_idle = self.shy if target_idle == self.spy else self.spy
+            if self.Portfolio[other_idle].Invested:
+                self.Liquidate(other_idle, tag=f"RotateIdle_{target_idle.Value}")
+            if self.Securities[target_idle].IsTradable:
+                idle_px = float(self.Securities[target_idle].Price)
+                free_cash = float(self.Portfolio.Cash)
+                buffer_cash = equity * 0.02
+                if idle_px > 0 and free_cash > buffer_cash + 2000.0:
+                    buy_qty = int((free_cash - buffer_cash) / idle_px)
+                    if buy_qty > 0:
+                        self.MarketOrder(target_idle, buy_qty, tag=f"Park_{target_idle.Value}")
 
     # --------------------- L2 + L3 严格因果信号计算 ---------------------
-    def _evaluate_symbol(self, sym: Symbol, buf: deque, spy_ret126: float, allow_m4: bool, allowed_tracks: set):
+    def _evaluate_symbol(self, sym: Symbol, buf: deque, spy_ret126: float, allow_m4: bool, allowed_tracks: set, rs_cutoff: float = -1e9):
         dates = [b[0] for b in buf]
         highs = np.array([b[2] for b in buf], dtype=float)
         lows = np.array([b[3] for b in buf], dtype=float)
@@ -333,6 +360,15 @@ class ThreeTrackChampionSurvivorshipFree(QCAlgorithm):
         c_now = float(closes[-1])
         adv = float(np.mean(closes[-20:] * vols[-20:]))
         if c_now < 10.0 or adv < 50_000_000.0:
+            return None
+
+        ma50_check = float(np.mean(closes[-50:]))
+        ma200_check = float(np.mean(closes[-200:]))
+        if self.REQUIRE_MA50_GT_MA200 and not (ma50_check > ma200_check and c_now > ma200_check):
+            return None
+
+        ret126_check = (c_now / float(closes[-127]) - 1.0) if len(closes) >= 127 else 0.0
+        if (ret126_check - spy_ret126) < rs_cutoff:
             return None
 
         # L2: 严格因果月线或周线 MACD (12, 26, 9)
@@ -441,7 +477,7 @@ class ThreeTrackChampionSurvivorshipFree(QCAlgorithm):
         if track is None:
             return None
 
-        init_stop = max(0.01, c_now - 2.0 * atr14)
+        init_stop = max(0.01, c_now - self.STOP_ATR_MULT * atr14)
         ret126 = (c_now / float(closes[-127]) - 1.0) if len(closes) >= 127 else 0.0
         return {
             "symbol": sym,

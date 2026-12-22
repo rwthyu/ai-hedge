@@ -206,6 +206,11 @@ class ChampionTracksConfig(BaseModel):
     macro_macd_timeframe: Literal["monthly", "weekly"] = "monthly"
     min_pattern_winrate_score: float = Field(default=0.0, ge=0.0, le=100.0)
     o1_initial_size_scale: float = Field(default=0.60, ge=0.1, le=1.0)
+    require_ma50_gt_ma200: bool = True
+    rs_top_pct: float = Field(default=0.15, ge=0.05, le=1.0)
+    stop_atr_mult: float = Field(default=3.0, ge=1.0, le=5.0)
+    enable_breakeven_stop: bool = False
+    idle_cash_mode: Literal["sgov", "spy_bull_only"] = "spy_bull_only"
     slot_cap_bull: int = Field(default=6, ge=1, le=30)
     slot_cap_neutral: int = Field(default=5, ge=1, le=30)
     slot_cap_bear: int = Field(default=4, ge=1, le=30)
