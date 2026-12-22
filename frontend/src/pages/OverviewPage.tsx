@@ -1,6 +1,7 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { ShieldAlert, Play, TrendingUp, AlertTriangle } from 'lucide-react';
 import { TemperatureGauge } from '../components/TemperatureGauge';
+import { api } from '../services/api';
 import {
   ResponsiveContainer,
   AreaChart,
@@ -12,6 +13,7 @@ import {
   YAxis,
   Tooltip,
   CartesianGrid,
+  ReferenceLine,
 } from 'recharts';
 
 interface Props {
@@ -24,7 +26,7 @@ interface Props {
   onBacktest: () => void;
   onToggleHalt: (halted: boolean) => void;
   onFlattenAll: () => void;
-  onNavigate: (tab: 'overview' | 'config' | 'pattern' | 'agents' | 'execution' | 'chart', symbol?: string) => void;
+  onNavigate: (tab: 'overview' | 'etf' | 'config' | 'pattern' | 'agents' | 'execution' | 'chart', symbol?: string) => void;
 }
 
 const formatLocalTime = (iso?: string) => {
@@ -56,6 +58,34 @@ export const OverviewPage: React.FC<Props> = ({
 }) => {
   const summary = latestRun?.summary;
   const isHalted = risk?.circuit_breaker_level && risk.circuit_breaker_level !== 'normal';
+
+  const [curvePeriod, setCurvePeriod] = useState<string>('auto');
+  const [curveData, setCurveData] = useState<any>(null);
+  const [curveLoading, setCurveLoading] = useState<boolean>(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    setCurveLoading(true);
+    api
+      .getPortfolioCurve(curvePeriod)
+      .then((res) => {
+        if (!cancelled) {
+          setCurveData(res);
+          if (curvePeriod === 'auto' && res?.period) {
+            setCurvePeriod(res.period);
+          }
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setCurveData(null);
+      })
+      .finally(() => {
+        if (!cancelled) setCurveLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [curvePeriod, risk?.equity]);
 
   const details = summary?.details || {};
   const indicatorSyms: string[] =
@@ -143,7 +173,7 @@ export const OverviewPage: React.FC<Props> = ({
                 <span style={{ fontSize: 15, marginLeft: 6 }}>({fmtSignedPct(totPnlPct)})</span>
               </div>
               <div className="metric-label" style={{ marginTop: 4 }}>
-                当前持仓浮盈 {fmtSignedUsd(uplUsd)} · 持仓 {risk?.open_positions_count ?? 0} 只
+                当前持仓浮盈 {fmtSignedUsd(uplUsd)} · 共 {dsTop?.total_positions_count ?? risk?.open_positions_count ?? 0} 只（股 {dsTop?.stock_sleeve?.count ?? 0} / ETF {dsTop?.etf_sleeve?.count ?? 0}）
               </div>
             </div>
 
@@ -300,8 +330,14 @@ export const OverviewPage: React.FC<Props> = ({
                     <span className="metric-label">个股波段仓 ({st.count ?? 0} 只)</span>
                     <span className={`badge ${badgeForStatus(st.status)}`}>{st.status_label || '仓位合适'}</span>
                   </div>
-                  <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4, color: '#60a5fa' }}>
-                    ${(st.market_value ?? 0).toLocaleString()}
+                  <div style={{ display: 'flex', alignItems: 'baseline', gap: 10, marginTop: 4, flexWrap: 'wrap' }}>
+                    <span style={{ fontSize: 20, fontWeight: 700, color: '#60a5fa' }}>
+                      ${(st.market_value ?? 0).toLocaleString()}
+                    </span>
+                    <span className={(st.unrealized_pnl ?? 0) >= 0 ? 'pos' : 'neg'} style={{ fontSize: 13, fontWeight: 600 }}>
+                      {(st.unrealized_pnl ?? 0) >= 0 ? '+' : '-'}${Math.abs(st.unrealized_pnl ?? 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}{' '}
+                      ({(st.unrealized_pnl_pct ?? 0) >= 0 ? '+' : ''}{((st.unrealized_pnl_pct ?? 0) * 100).toFixed(2)}%)
+                    </span>
                   </div>
                   <div className="metric-label" style={{ marginTop: 4, fontSize: 12 }}>
                     占总资金 <b>{((st.pct_of_equity ?? 0) * 100).toFixed(1)}%</b> · 配额 ${(st.cap_usd ?? 0).toLocaleString()}（用 {((st.cap_usage_pct ?? 0) * 100).toFixed(0)}%）
@@ -314,8 +350,14 @@ export const OverviewPage: React.FC<Props> = ({
                     <span className="metric-label">ETF 配置仓 ({etf.count ?? 0} 只)</span>
                     <span className={`badge ${badgeForStatus(etf.status)}`}>{etf.status_label || '配置合适'}</span>
                   </div>
-                  <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4, color: '#34d399' }}>
-                    ${(etf.market_value ?? 0).toLocaleString()}
+                  <div style={{ display: 'flex', alignItems: 'baseline', gap: 10, marginTop: 4, flexWrap: 'wrap' }}>
+                    <span style={{ fontSize: 20, fontWeight: 700, color: '#34d399' }}>
+                      ${(etf.market_value ?? 0).toLocaleString()}
+                    </span>
+                    <span className={(etf.unrealized_pnl ?? 0) >= 0 ? 'pos' : 'neg'} style={{ fontSize: 13, fontWeight: 600 }}>
+                      {(etf.unrealized_pnl ?? 0) >= 0 ? '+' : '-'}${Math.abs(etf.unrealized_pnl ?? 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}{' '}
+                      ({(etf.unrealized_pnl_pct ?? 0) >= 0 ? '+' : ''}{((etf.unrealized_pnl_pct ?? 0) * 100).toFixed(2)}%)
+                    </span>
                   </div>
                   <div className="metric-label" style={{ marginTop: 4, fontSize: 12 }}>
                     占总资金 <b>{((etf.pct_of_equity ?? 0) * 100).toFixed(1)}%</b> · 权益 ${(etf.equity_etf_value ?? 0).toLocaleString()} / 防守 ${(etf.defensive_etf_value ?? 0).toLocaleString()}
@@ -516,96 +558,201 @@ export const OverviewPage: React.FC<Props> = ({
         )}
       </div>
 
-      <div className="grid grid-2">
-        <div className="card">
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
-            <h2 style={{ margin: 0 }}>当前持仓明细 ({(watchlist?.positions || []).length} 只)</h2>
-            <button className="btn" style={{ padding: '4px 10px', fontSize: 12 }} onClick={() => onNavigate('execution')}>
-              去持仓管理 →
-            </button>
-          </div>
-          {(watchlist?.positions || []).length === 0 ? (
-            <div className="metric-label">当前空仓，暂无持仓。</div>
-          ) : (() => {
-            const positions = watchlist?.positions || [];
-            const equity = risk?.equity ?? 0;
-            const totalHoldingsValue = positions.reduce(
-              (acc: number, x: any) => acc + (x.market_value ?? x.qty * x.current_price),
-              0
-            );
-            return (
-              <div className="table-wrap">
-                <table>
-                  <thead>
-                    <tr>
-                      <th>标的</th>
-                      <th>股数 / 市值</th>
-                      <th>占整体比重</th>
-                      <th>成本 / 现价</th>
-                      <th>止损价</th>
-                      <th>浮盈 / 盈亏比</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {positions.map((p: any) => {
-                      const marketValue = p.market_value ?? p.qty * p.current_price;
-                      const costBasis = p.qty * p.avg_entry_price;
-                      const pnlPct =
-                        typeof p.unrealized_pnl_pct === 'number'
-                          ? p.unrealized_pnl_pct
-                          : costBasis > 0
-                            ? p.unrealized_pnl / costBasis
-                            : 0;
-                      const portfolioWeight =
-                        typeof p.portfolio_weight_pct === 'number'
-                          ? p.portfolio_weight_pct
-                          : equity > 0
-                            ? marketValue / equity
-                            : 0;
-                      const holdingsWeight =
-                        typeof p.holdings_weight_pct === 'number'
-                          ? p.holdings_weight_pct
-                          : totalHoldingsValue > 0
-                            ? marketValue / totalHoldingsValue
-                            : 0;
-                      return (
-                        <tr
-                          key={p.symbol}
-                          style={{ cursor: 'pointer' }}
-                          onClick={() => onNavigate('chart', p.symbol)}
-                          title="点击查看 K 线图"
-                        >
-                          <td>
-                            <b>{p.symbol}</b>{' '}
-                            <span
-                              className={`badge ${
-                                p.asset_class === 'etf'
-                                  ? p.etf_bucket === 'defensive'
-                                    ? 'badge-green'
-                                    : 'badge-amber'
-                                  : 'badge-blue'
-                              }`}
-                              style={{ fontSize: 10 }}
-                            >
-                              {p.asset_class === 'etf' ? (p.etf_bucket === 'defensive' ? '防守ETF' : '权益ETF') : '个股'}
-                            </span>{' '}
-                            <span className="badge badge-blue">{p.stage}</span>
-                          </td>
-                          <td>
-                            {p.qty} 股 (${marketValue.toLocaleString(undefined, { maximumFractionDigits: 0 })})
-                          </td>
-                          <td
-                            title={`占总净值 ${(portfolioWeight * 100).toFixed(2)}% / 占持仓市值 ${(holdingsWeight * 100).toFixed(2)}%`}
+      {(() => {
+        const allPositions = watchlist?.positions || [];
+        const stockPositions = allPositions.filter((p: any) => p.asset_class !== 'etf');
+        const etfFromMain = allPositions.filter((p: any) => p.asset_class === 'etf');
+        const etfFromSleeve = watchlist?.etf_positions || [];
+        const etfPositions = [...etfFromMain, ...etfFromSleeve];
+        const equity = risk?.equity ?? watchlist?.dual_sleeve_summary?.total_equity ?? 0;
+        const stockPnl = watchlist?.dual_sleeve_summary?.stock_sleeve?.unrealized_pnl ??
+          stockPositions.reduce((acc: number, x: any) => acc + Number(x.unrealized_pnl || 0), 0);
+        const stockPnlPct = watchlist?.dual_sleeve_summary?.stock_sleeve?.unrealized_pnl_pct ?? 0;
+        const etfPnl = watchlist?.dual_sleeve_summary?.etf_sleeve?.unrealized_pnl ??
+          etfPositions.reduce((acc: number, x: any) => acc + Number(x.unrealized_pnl || 0), 0);
+        const etfPnlPct = watchlist?.dual_sleeve_summary?.etf_sleeve?.unrealized_pnl_pct ?? 0;
+        const fmtPnl = (v: number, pct: number) =>
+          `${v >= 0 ? '+' : '-'}$${Math.abs(v).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} (${pct >= 0 ? '+' : ''}${(pct * 100).toFixed(2)}%)`;
+
+        return (
+          <div className="grid grid-2">
+            {/* Stock Holdings Card */}
+            <div className="card">
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10, flexWrap: 'wrap', gap: 8 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                  <h2 style={{ margin: 0 }}>个股持仓明细 ({stockPositions.length} 只)</h2>
+                  <span className={stockPnl >= 0 ? 'pos' : 'neg'} style={{ fontSize: 13, fontWeight: 700 }}>
+                    盈利 {fmtPnl(stockPnl, stockPnlPct)}
+                  </span>
+                </div>
+                <button className="btn" style={{ padding: '4px 10px', fontSize: 12 }} onClick={() => onNavigate('execution')}>
+                  去持仓管理 →
+                </button>
+              </div>
+              {stockPositions.length === 0 ? (
+                <div className="metric-label">当前无个股持仓。</div>
+              ) : (
+                <div className="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>标的</th>
+                        <th>股数 / 市值</th>
+                        <th>占总资产</th>
+                        <th>成本 / 现价</th>
+                        <th>止损价</th>
+                        <th>浮盈 / 盈亏比</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {stockPositions.map((p: any) => {
+                        const marketValue = p.market_value ?? p.qty * p.current_price;
+                        const costBasis = p.qty * p.avg_entry_price;
+                        const pnlPct =
+                          typeof p.unrealized_pnl_pct === 'number'
+                            ? p.unrealized_pnl_pct
+                            : costBasis > 0
+                              ? p.unrealized_pnl / costBasis
+                              : 0;
+                        const portfolioWeight =
+                          typeof p.portfolio_weight_pct === 'number'
+                            ? p.portfolio_weight_pct
+                            : equity > 0
+                              ? marketValue / equity
+                              : 0;
+                        return (
+                          <tr
+                            key={p.symbol}
+                            style={{ cursor: 'pointer' }}
+                            onClick={() => onNavigate('chart', p.symbol)}
+                            title="点击查看 K 线图"
                           >
-                            <div><b>{(portfolioWeight * 100).toFixed(1)}%</b></div>
-                            <div style={{ fontSize: 11, color: '#94a3b8' }}>
-                              持仓 {(holdingsWeight * 100).toFixed(1)}%
-                            </div>
-                          </td>
-                          <td>${p.avg_entry_price} / ${p.current_price}</td>
-                          <td className="neg">${p.current_stop_price}</td>
-                          <td className={p.unrealized_pnl >= 0 ? 'pos' : 'neg'}>
-                            <div>
+                            <td>
+                              <div>
+                                <b>{p.symbol}</b>{' '}
+                                <span className="badge badge-blue" style={{ fontSize: 10 }}>个股</span>{' '}
+                                <span
+                                  className={`badge ${p.stage === 'scaled_trailing' || p.stage === 'trailing' ? 'badge-green' : p.stage === 'breakeven' ? 'badge-amber' : 'badge-purple'}`}
+                                  style={{ fontSize: 10 }}
+                                  title={
+                                    p.stage === 'scaled_trailing' || p.stage === 'trailing'
+                                      ? '追踪止盈期：已锁定 50% 利润，剩余仓位由 2.5×ATR 吊灯止损动态上移保护'
+                                      : p.stage === 'breakeven'
+                                        ? '保本保护期：盈利已达目标R，止损已上移至成本价'
+                                        : '初始止损期：刚建仓，尚未触发保本线，由初始硬止损单保护'
+                                  }
+                                >
+                                  {p.stage === 'scaled_trailing' || p.stage === 'trailing' ? '追踪止盈' : p.stage === 'breakeven' ? '已保本' : '初始止损'}
+                                </span>
+                              </div>
+                              {p.name && p.name !== p.symbol && (
+                                <div className="metric-label" style={{ fontSize: 11 }}>{p.name}</div>
+                              )}
+                            </td>
+                            <td>
+                              {p.qty} 股 (${marketValue.toLocaleString(undefined, { maximumFractionDigits: 0 })})
+                            </td>
+                            <td>
+                              <b>{(portfolioWeight * 100).toFixed(1)}%</b>
+                            </td>
+                            <td>${p.avg_entry_price} / ${p.current_price}</td>
+                            <td className="neg">${p.current_stop_price}</td>
+                            <td className={p.unrealized_pnl >= 0 ? 'pos' : 'neg'}>
+                              <div>
+                                {p.unrealized_pnl >= 0 ? '+' : '-'}$
+                                {Math.abs(p.unrealized_pnl).toLocaleString(undefined, {
+                                  minimumFractionDigits: 2,
+                                  maximumFractionDigits: 2,
+                                })}{' '}
+                                ({pnlPct >= 0 ? '+' : ''}
+                                {(pnlPct * 100).toFixed(2)}%)
+                              </div>
+                              {typeof p.unrealized_r === 'number' && (
+                                <div style={{ fontSize: 11, opacity: 0.85 }}>
+                                  {p.unrealized_r >= 0 ? '+' : ''}
+                                  {p.unrealized_r}R
+                                </div>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+
+            {/* ETF Holdings Card */}
+            <div className="card">
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10, flexWrap: 'wrap', gap: 8 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                  <h2 style={{ margin: 0 }}>ETF 持仓明细 ({etfPositions.length} 只)</h2>
+                  <span className={etfPnl >= 0 ? 'pos' : 'neg'} style={{ fontSize: 13, fontWeight: 700 }}>
+                    盈利 {fmtPnl(etfPnl, etfPnlPct)}
+                  </span>
+                </div>
+                <button className="btn" style={{ padding: '4px 10px', fontSize: 12 }} onClick={() => onNavigate('etf')}>
+                  去 ETF 配置 →
+                </button>
+              </div>
+              {etfPositions.length === 0 ? (
+                <div className="metric-label">当前无 ETF 持仓。</div>
+              ) : (
+                <div className="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>标的 / 类别</th>
+                        <th>股数 / 市值</th>
+                        <th>占总资产</th>
+                        <th>成本 / 现价</th>
+                        <th>浮盈</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {etfPositions.map((p: any) => {
+                        const marketValue = p.market_value ?? p.qty * p.current_price;
+                        const costBasis = p.qty * p.avg_entry_price;
+                        const pnlPct =
+                          typeof p.unrealized_pnl_pct === 'number'
+                            ? p.unrealized_pnl_pct
+                            : costBasis > 0
+                              ? p.unrealized_pnl / costBasis
+                              : 0;
+                        const portfolioWeight =
+                          typeof p.portfolio_weight_pct === 'number'
+                            ? p.portfolio_weight_pct
+                            : equity > 0
+                              ? marketValue / equity
+                              : 0;
+                        const isDef = p.etf_bucket === 'defensive';
+                        return (
+                          <tr
+                            key={p.symbol}
+                            style={{ cursor: 'pointer' }}
+                            onClick={() => onNavigate('chart', p.symbol)}
+                            title="点击查看 K 线图"
+                          >
+                            <td>
+                              <div>
+                                <b>{p.symbol}</b>{' '}
+                                <span className={`badge ${isDef ? 'badge-green' : 'badge-amber'}`} style={{ fontSize: 10 }}>
+                                  {isDef ? '防守债/金' : '权益大盘'}
+                                </span>
+                              </div>
+                              {p.name && (
+                                <div className="metric-label" style={{ fontSize: 11 }}>{p.name}</div>
+                              )}
+                            </td>
+                            <td>
+                              {p.qty} 股 (${marketValue.toLocaleString(undefined, { maximumFractionDigits: 0 })})
+                            </td>
+                            <td>
+                              <b>{(portfolioWeight * 100).toFixed(1)}%</b>
+                            </td>
+                            <td>${p.avg_entry_price} / ${p.current_price}</td>
+                            <td className={p.unrealized_pnl >= 0 ? 'pos' : 'neg'}>
                               {p.unrealized_pnl >= 0 ? '+' : '-'}$
                               {Math.abs(p.unrealized_pnl).toLocaleString(undefined, {
                                 minimumFractionDigits: 2,
@@ -613,22 +760,20 @@ export const OverviewPage: React.FC<Props> = ({
                               })}{' '}
                               ({pnlPct >= 0 ? '+' : ''}
                               {(pnlPct * 100).toFixed(2)}%)
-                            </div>
-                            <div style={{ fontSize: 11, opacity: 0.85 }}>
-                              {p.unrealized_r >= 0 ? '+' : ''}
-                              {p.unrealized_r}R
-                            </div>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            );
-          })()}
-        </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })()}
 
+      <div className="grid">
         <div className="card">
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
             <h2 style={{ margin: 0 }}>最近买卖成交与止损单状态</h2>
@@ -676,30 +821,117 @@ export const OverviewPage: React.FC<Props> = ({
         </div>
       </div>
 
-      {backtest && (
-        <div className="card">
-          <h2>最近策略样本外滚动回测净值曲线 vs 基准 (SPY)</h2>
-          <div style={{ display: 'flex', gap: 20, flexWrap: 'wrap', marginBottom: 12, fontSize: 13 }}>
-            <span>总收益：<b className={backtest.total_return >= 0 ? 'pos' : 'neg'}>{(backtest.total_return * 100).toFixed(2)}%</b></span>
-            <span>基准收益：<b>{(backtest.benchmark_return * 100).toFixed(2)}%</b></span>
-            <span>夏普比率：<b>{backtest.sharpe_ratio}</b></span>
-            <span>最大回撤：<b className="neg">{(backtest.max_drawdown * 100).toFixed(2)}%</b></span>
-            <span>交易胜率：<b>{(backtest.win_rate * 100).toFixed(1)}%</b> ({backtest.total_trades} 笔)</span>
+      <div className="card">
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10, flexWrap: 'wrap', gap: 10 }}>
+          <div>
+            <h2 style={{ margin: 0 }}>我的账户收益曲线 vs 标普500 (SPY)</h2>
+            <div className="metric-label" style={{ marginTop: 2 }}>
+              基于真实账户净值（{curveData?.broker === 'alpaca' ? 'Alpaca Paper 实时曲线' : '本地模拟盘'}）与标普500 (SPY) 同期累计收益率 (%) 对比
+            </div>
           </div>
-          <div style={{ width: '100%', height: 260 }}>
-            <ResponsiveContainer>
-              <AreaChart data={backtest.equity_curve}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#253047" />
-                <XAxis dataKey="date" stroke="#93a4be" fontSize={11} minTickGap={30} />
-                <YAxis stroke="#93a4be" fontSize={11} domain={['auto', 'auto']} />
-                <Tooltip contentStyle={{ background: '#121827', border: '1px solid #253047' }} />
-                <Area type="monotone" dataKey="strategy_equity" name="策略净值" stroke="#3b82f6" fill="rgba(59,130,246,0.18)" />
-                <Area type="monotone" dataKey="benchmark_equity" name="SPY 基准" stroke="#93a4be" fill="transparent" />
-              </AreaChart>
-            </ResponsiveContainer>
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            {[
+              { id: '1D', label: '今日 1D' },
+              { id: '1W', label: '近1周 1W' },
+              { id: '1M', label: '近1月 1M' },
+              { id: '3M', label: '近3月 3M' },
+              { id: '1A', label: '近1年 1A' },
+            ].map((p) => (
+              <button
+                key={p.id}
+                className={`btn ${(curveData?.period || curvePeriod) === p.id ? 'btn-primary' : ''}`}
+                style={{ padding: '4px 10px', fontSize: 12 }}
+                disabled={curveLoading}
+                onClick={() => setCurvePeriod(p.id)}
+              >
+                {p.label}
+              </button>
+            ))}
           </div>
         </div>
-      )}
+
+        {curveData && (curveData.points || []).length > 0 ? (
+          <>
+            <div style={{ display: 'flex', gap: 20, flexWrap: 'wrap', marginBottom: 12, fontSize: 13 }}>
+              <span>
+                我的组合收益：
+                <b className={curveData.portfolio_return_pct >= 0 ? 'pos' : 'neg'}>
+                  {curveData.portfolio_return_pct >= 0 ? '+' : ''}
+                  {Number(curveData.portfolio_return_pct).toFixed(2)}%
+                </b>
+                <span className="metric-label" style={{ marginLeft: 4 }}>
+                  ({curveData.pnl_usd >= 0 ? '+' : '-'}${Math.abs(Number(curveData.pnl_usd || 0)).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })})
+                </span>
+              </span>
+              <span>
+                标普500 (SPY)：
+                <b className={curveData.spy_return_pct >= 0 ? 'pos' : 'neg'}>
+                  {curveData.spy_return_pct >= 0 ? '+' : ''}
+                  {Number(curveData.spy_return_pct).toFixed(2)}%
+                </b>
+              </span>
+              <span>
+                超额收益 (Alpha)：
+                <b className={curveData.alpha_pct >= 0 ? 'pos' : 'neg'}>
+                  {curveData.alpha_pct >= 0 ? '+' : ''}
+                  {Number(curveData.alpha_pct).toFixed(2)}%
+                </b>
+              </span>
+              <span>
+                区间最大回撤：
+                <b className="neg">{Number(curveData.max_drawdown_pct || 0).toFixed(2)}%</b>
+              </span>
+            </div>
+            <div style={{ width: '100%', height: 270 }}>
+              <ResponsiveContainer>
+                <AreaChart data={curveData.points}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#253047" />
+                  <XAxis dataKey="date" stroke="#93a4be" fontSize={11} minTickGap={28} />
+                  <YAxis
+                    stroke="#93a4be"
+                    fontSize={11}
+                    domain={['auto', 'auto']}
+                    tickFormatter={(v: number) => `${v >= 0 ? '+' : ''}${Number(v).toFixed(2)}%`}
+                  />
+                  <ReferenceLine y={0} stroke="#475569" strokeDasharray="4 4" />
+                  <Tooltip
+                    contentStyle={{ background: '#121827', border: '1px solid #253047', borderRadius: 8, fontSize: 12 }}
+                    formatter={(val: any, name: any, item: any) => {
+                      const num = Number(val);
+                      const str = `${num >= 0 ? '+' : ''}${num.toFixed(2)}%`;
+                      if (name === '我的组合收益' && item?.payload?.equity) {
+                        return [`${str} (净值 $${Number(item.payload.equity).toLocaleString()})`, name];
+                      }
+                      return [str, name];
+                    }}
+                  />
+                  <Area
+                    type="monotone"
+                    dataKey="portfolio_return_pct"
+                    name="我的组合收益"
+                    stroke="#3b82f6"
+                    strokeWidth={2}
+                    fill="rgba(59,130,246,0.18)"
+                  />
+                  <Area
+                    type="monotone"
+                    dataKey="spy_return_pct"
+                    name="标普500 (SPY)"
+                    stroke="#f59e0b"
+                    strokeWidth={1.8}
+                    strokeDasharray="4 3"
+                    fill="transparent"
+                  />
+                </AreaChart>
+              </ResponsiveContainer>
+            </div>
+          </>
+        ) : (
+          <div className="metric-label">
+            {curveLoading ? '正在加载账户实时收益曲线...' : '暂无收益曲线数据。'}
+          </div>
+        )}
+      </div>
     </div>
   );
 };

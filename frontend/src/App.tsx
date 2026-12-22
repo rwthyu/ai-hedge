@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   LayoutDashboard,
   Sliders,
@@ -28,6 +28,7 @@ type Tab = 'overview' | 'etf' | 'chart' | 'candidates' | 'config' | 'pattern' | 
 export const App: React.FC = () => {
   const [tab, setTab] = useState<Tab>('overview');
   const [focusedSymbol, setFocusedSymbol] = useState<string | undefined>(undefined);
+  const inFlightSignalsRef = useRef<Set<string>>(new Set());
   const [sidebarPinned, setSidebarPinned] = useState<boolean>(() => {
     try {
       const v = localStorage.getItem('sidebar_pinned');
@@ -156,6 +157,8 @@ export const App: React.FC = () => {
   };
 
   const handleApprove = async (id: string) => {
+    if (inFlightSignalsRef.current.has(id)) return;
+    inFlightSignalsRef.current.add(id);
     setLoading(true);
     try {
       await api.approveSignal(id);
@@ -164,13 +167,24 @@ export const App: React.FC = () => {
     } catch (e: any) {
       showToast(`下单失败：${e.message}`);
     } finally {
+      inFlightSignalsRef.current.delete(id);
       setLoading(false);
     }
   };
 
   const handleReject = async (id: string) => {
-    await api.rejectSignal(id);
-    await refreshAll();
+    if (inFlightSignalsRef.current.has(id)) return;
+    inFlightSignalsRef.current.add(id);
+    setLoading(true);
+    try {
+      await api.rejectSignal(id);
+      await refreshAll();
+    } catch (e: any) {
+      showToast(`忽略信号失败：${e.message}`);
+    } finally {
+      inFlightSignalsRef.current.delete(id);
+      setLoading(false);
+    }
   };
 
   const handleClosePos = async (symbol: string, qty?: number) => {
@@ -238,7 +252,7 @@ export const App: React.FC = () => {
   const handleNavigate = (nextTab: Tab, symbol?: string) => {
     if (symbol) setFocusedSymbol(symbol.toUpperCase());
     setTab(nextTab);
-    if (nextTab === 'execution') {
+    if (nextTab === 'execution' || nextTab === 'candidates') {
       api.getWatchlist().then(setWatchlist).catch(() => {});
     }
   };
@@ -251,7 +265,7 @@ export const App: React.FC = () => {
   const handleSelectTab = (next: Tab) => {
     setTab(next);
     if (!sidebarPinned) setSidebarOpen(false);
-    if (next === 'execution') {
+    if (next === 'execution' || next === 'candidates') {
       api.getWatchlist().then(setWatchlist).catch(() => {});
     }
   };
@@ -357,6 +371,7 @@ export const App: React.FC = () => {
         {tab === 'candidates' && (
           <CandidatePoolPage
             config={config}
+            watchlist={watchlist}
             onSaveConfig={handleSaveConfig}
             onOpenChart={handleOpenChart}
             onSignalEnqueued={refreshAll}

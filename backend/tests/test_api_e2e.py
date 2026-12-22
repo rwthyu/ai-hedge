@@ -410,3 +410,134 @@ def test_watchlist_dual_sleeve_summary_separates_stock_and_defensive_etf(tmp_pat
     assert ds["etf_sleeve"]["equity_etf_value"] == 0.0
     assert ds["net_equity_exposure_pct"] < ds["total_exposure_pct"]
     assert ds["overall_risk"]["level"] in {"low", "moderate", "elevated", "high"}
+
+
+def test_enqueue_signal_prevents_duplicates_and_deduplicates_legacy_rows(tmp_path):
+    app = create_app(
+        config_path=tmp_path / "strategy_config.yaml",
+        db_path=tmp_path / "test.db",
+        cache_dir=tmp_path / "cache",
+        data_mode="synthetic",
+        custom_indicators_dir=tmp_path / "custom_inds",
+    )
+    client = TestClient(app)
+
+    # Seed a monthly-trend scan match for LH and VLO
+    seeded_scan = {
+        "effective_max_exposure_pct": 0.70,
+        "regime_scale": 1.0,
+        "spy_above_ma200": True,
+        "matches": [
+            {
+                "symbol": "LH",
+                "close": 380.0,
+                "initial_stop_price": 365.0,
+                "one_r": 15.0,
+                "breakeven_trigger_price": 410.0,
+                "size_scale": 1.0,
+                "regime_scale": 1.0,
+                "monthly_label": "A级(M3标准多头)",
+                "cross_date": "2026-10-29",
+                "tier_label": "过热后回踩企稳(🏆冠军买点)",
+                "signal_group": "buy_delayed_pullback",
+                "agent_composite_score": 1.5,
+            },
+            {
+                "symbol": "VLO",
+                "close": 140.0,
+                "initial_stop_price": 130.0,
+                "one_r": 10.0,
+                "breakeven_trigger_price": 160.0,
+                "size_scale": 1.0,
+                "regime_scale": 1.0,
+                "monthly_label": "A级(M3标准多头)",
+                "cross_date": "2026-10-29",
+                "tier_label": "过热后回踩企稳(🏆冠军买点)",
+                "signal_group": "buy_delayed_pullback",
+                "agent_composite_score": 1.4,
+            },
+        ],
+    }
+    app.state.db.save_kv("latest_monthly_trend_scan", seeded_scan)
+
+    # 1. First enqueue succeeds; second enqueue returns 409 and watchlist stays at 1 pending LH
+    enq1 = client.post("/api/monthly-trend/enqueue-signal/LH")
+    assert enq1.status_code == 200
+    lh_sig_id = enq1.json()["signal"]["id"]
+
+    enq2 = client.post("/api/monthly-trend/enqueue-signal/LH")
+    assert enq2.status_code == 409
+
+    wl1 = client.get("/api/execution/watchlist").json()
+    lh_pending = [s for s in wl1["signals"] if s["symbol"] == "LH" and s["status"] == "pending_approval"]
+    assert len(lh_pending) == 1
+
+    # 2. Approve LH -> 200; re-approving -> 400; enqueueing LH while holding LH -> 409
+    app1 = client.post(f"/api/execution/approve/{lh_sig_id}")
+    assert app1.status_code == 200
+
+    app2 = client.post(f"/api/execution/approve/{lh_sig_id}")
+    assert app2.status_code == 400
+
+    enq_held = client.post("/api/monthly-trend/enqueue-signal/LH")
+    assert enq_held.status_code == 409
+
+    # 3. Rejecting VLO and attempting to approve it -> 400
+    vlo_enq = client.post("/api/monthly-trend/enqueue-signal/VLO")
+    assert vlo_enq.status_code == 200
+    vlo_sig_id = vlo_enq.json()["signal"]["id"]
+
+    rej_resp = client.post(f"/api/execution/reject/{vlo_sig_id}")
+    assert rej_resp.status_code == 200
+    app_rej = client.post(f"/api/execution/approve/{vlo_sig_id}")
+    assert app_rej.status_code == 400
+
+    # 4. Legacy duplicate pending_approval rows in DB are deduplicated while executed rows remain untouched
+    base_sig = {
+        "run_id": "monthly_trend",
+        "symbol": "ZBRA",
+        "asset_type": "stock",
+        "timeframe": "1D",
+        "signal_type": "pullback_ema",
+        "entry_price": 328.36,
+        "initial_stop_price": 304.85,
+        "one_r": 23.51,
+        "breakeven_trigger_price": 375.38,
+        "scale_out_price": 398.89,
+        "suggested_shares": 64,
+        "position_value": 21015.04,
+        "risk_amount": 1504.64,
+        "composite_score": 1.5,
+        "win_rate_10d": 0.0,
+        "status": "pending_approval",
+        "notes": "dup test",
+        "strategy_style": "monthly_macd_trend",
+    }
+    app.state.db.save_signal({**base_sig, "id": "mt-zbra-old", "detected_at": "2026-12-18T19:42:12+00:00"})
+    app.state.db.save_signal({**base_sig, "id": "mt-zbra-new", "detected_at": "2026-12-18T19:47:02+00:00"})
+    removed = app.state.db.deduplicate_pending_signals()
+    assert removed == 1
+
+    all_sigs = app.state.db.list_signals(limit=50)
+    zbra_pending = [s for s in all_sigs if s["symbol"] == "ZBRA" and s["status"] == "pending_approval"]
+    assert len(zbra_pending) == 1
+    assert zbra_pending[0]["id"] == "mt-zbra-new"
+    assert any(s["id"] == lh_sig_id and s["status"] == "executed" for s in all_sigs)
+
+    # 5. Running full scan twice in a row produces at most 1 pending_approval signal per symbol
+    cfg = client.get("/api/config").json()
+    cfg["universe"]["stocks"] = ["AAPL", "MSFT"]
+    cfg["universe"]["etfs"] = ["SPY"]
+    cfg["pattern_matching"]["min_win_rate"] = 0.45
+    cfg["pattern_matching"]["min_expected_return"] = 0.0
+    cfg["indicator_filters"]["min_adx"] = 5.0
+    cfg["indicator_filters"]["min_volume_ratio"] = 0.2
+    cfg["agent_council"]["min_composite_score"] = 0.0
+    cfg["agent_council"]["min_bullish_agents"] = 1
+    assert client.put("/api/config", json=cfg).status_code == 200
+
+    assert client.post("/api/runs/scan").status_code == 200
+    assert client.post("/api/runs/scan").status_code == 200
+    wl_after_scans = client.get("/api/execution/watchlist").json()
+    pending_syms = [s["symbol"] for s in wl_after_scans["signals"] if s["status"] == "pending_approval"]
+    assert len(pending_syms) == len(set(pending_syms))

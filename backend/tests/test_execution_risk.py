@@ -386,13 +386,29 @@ def test_alpaca_full_execution_loop_entry_stop_close_and_reconcile(tmp_path, mon
     assert part_ord.broker_order_id == "sell-mkt-1"
     assert db.get_position("AAPL")["qty"] == 50
 
-    # 4. Reconcile updates live price & excludes ETF-sleeve symbols (SGOV) from stock positions
-    db.save_kv("etf_sleeve_state", {"cash": 10000.0, "positions": {"SGOV": {"symbol": "SGOV", "bucket": "defensive", "qty": 100, "avg_price": 100.0, "current_price": 100.0}}, "orders": []})
-    sync = broker.reconcile_with_alpaca()
+    # 4. Reconcile updates live price, strips local-only ETF positions, and excludes ETF-sleeve symbols (SGOV) from stock positions
+    db.save_kv(
+        "etf_sleeve_state",
+        {
+            "capital_base": 200000.0,
+            "cash": 50000.0,
+            "positions": {
+                "SGOV": {"symbol": "SGOV", "bucket": "defensive", "qty": 999, "avg_price": 100.0, "current_price": 100.0},
+                "TLT": {"symbol": "TLT", "bucket": "defensive", "qty": 500, "avg_price": 90.0, "current_price": 90.0},
+            },
+            "orders": [],
+        },
+    )
+    sync = broker.reconcile_with_alpaca(etf_capital_base=200000.0)
     assert sync["synced"] is True
     assert "AAPL" in sync["updated"]
     assert db.get_position("SGOV") is None
-    assert db.load_kv("etf_sleeve_state")["positions"]["SGOV"]["current_price"] == 100.2
+    synced_etf = db.load_kv("etf_sleeve_state")
+    assert synced_etf["positions"]["SGOV"]["qty"] == 100
+    assert synced_etf["positions"]["SGOV"]["current_price"] == 100.2
+    assert "TLT" not in synced_etf["positions"]
+    assert "TLT" in sync["etf_removed"]
+    assert synced_etf["cash"] == 190000.0
 
     # 5. Full close cancels open sell orders first, then calls DELETE /v2/positions/AAPL
     calls.clear()

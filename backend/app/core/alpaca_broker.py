@@ -918,8 +918,8 @@ class TradingBroker:
             orders.append(self.close_position(pos.symbol, qty=pos.qty, reason=reason))
         return orders
 
-    def reconcile_with_alpaca(self) -> dict:
-        """Synchronize local SQLite positions, orders, and ETF sleeve prices against live Alpaca Paper state."""
+    def reconcile_with_alpaca(self, etf_capital_base: float | None = None) -> dict:
+        """Synchronize local SQLite stock positions, orders, and ETF sleeve (positions + cash) strictly against live Alpaca Paper state."""
         if not self.use_alpaca:
             return {"synced": False, "broker": "local_paper", "reason": "当前为本地模拟盘模式"}
 
@@ -974,19 +974,21 @@ class TradingBroker:
                     self.db.save_order(local_ord)
                     updated_orders += 1
 
+        from app.core.etf_sleeve import DEFENSIVE_ETFS, EQUITY_BROAD_ETFS, classify_etf_bucket
+
+        all_etf_sleeve_syms = set(DEFENSIVE_ETFS.keys()) | set(EQUITY_BROAD_ETFS.keys())
         etf_state = self.db.load_kv("etf_sleeve_state") or {}
-        etf_positions = etf_state.get("positions") or {}
-        etf_symbols = {str(k).upper() for k in etf_positions.keys()}
+        old_etf_positions = etf_state.get("positions") or {}
 
         added: list[str] = []
         updated: list[str] = []
         closed: list[str] = []
         today_dt = datetime.now(timezone.utc).date()
 
-        # Reconcile existing local stock swing positions
+        # Reconcile existing local stock swing positions strictly against filled Alpaca positions
         for pos in self.list_positions():
             sym = pos.symbol.upper()
-            if sym in alpaca_pos_map:
+            if sym in alpaca_pos_map and sym not in all_etf_sleeve_syms:
                 ap = alpaca_pos_map[sym]
                 qty_val = int(float(ap.get("qty", pos.qty)))
                 avg_p = round(float(ap.get("avg_entry_price", pos.avg_entry_price)), 4)
@@ -1012,32 +1014,28 @@ class TradingBroker:
                 self.db.save_position(pos.model_dump())
                 updated.append(sym)
             else:
-                if sym in open_buys:
-                    if pos.order_status != "pending_entry":
-                        pos.order_status = "pending_entry"
-                        self.db.save_position(pos.model_dump())
-                    continue
-                # Closed/stopped out on Alpaca or entry expired
+                # Not held in Alpaca filled stock positions (closed, local-only, or still unfilled pending limit order)
                 self.db.delete_position(sym)
-                rec = OrderRecord(
-                    id=f"rec-{uuid.uuid4().hex[:10]}",
-                    symbol=sym,
-                    side="sell",
-                    order_type="market",
-                    qty=pos.qty,
-                    limit_price=round(pos.current_price, 2),
-                    status="reconciled_closed",
-                    broker="alpaca",
-                    created_at=datetime.now(timezone.utc).isoformat(),
-                    reason="Alpaca 对账同步：仓位已在券商端平仓或触发止损",
-                )
-                self.db.save_order(rec.model_dump())
+                if sym not in open_buys:
+                    rec = OrderRecord(
+                        id=f"rec-{uuid.uuid4().hex[:10]}",
+                        symbol=sym,
+                        side="sell",
+                        order_type="market",
+                        qty=pos.qty,
+                        limit_price=round(pos.current_price, 2),
+                        status="reconciled_closed",
+                        broker="alpaca",
+                        created_at=datetime.now(timezone.utc).isoformat(),
+                        reason="Alpaca 对账同步：仓位已在券商端平仓或未在模拟盘持有",
+                    )
+                    self.db.save_order(rec.model_dump())
                 closed.append(sym)
 
-        # Import Alpaca positions that are not tracked in local stock DB or ETF sleeve
+        # Import Alpaca stock positions that are not tracked in local stock DB or ETF sleeve
         local_syms = {p.symbol.upper() for p in self.list_positions()}
         for sym, ap in alpaca_pos_map.items():
-            if sym in local_syms or sym in etf_symbols:
+            if sym in local_syms or sym in all_etf_sleeve_syms:
                 continue
             qty_val = int(float(ap.get("qty", 0)))
             if qty_val <= 0:
@@ -1072,19 +1070,48 @@ class TradingBroker:
             self.db.save_position(new_pos.model_dump())
             added.append(sym)
 
-        # Sync live mark-to-market price for ETF sleeve positions if held on Alpaca
-        if etf_positions:
-            etf_dirty = False
-            for esym, epos in etf_positions.items():
-                up_esym = str(esym).upper()
-                if up_esym in alpaca_pos_map:
-                    cur_etf_p = round(float(alpaca_pos_map[up_esym].get("current_price", epos.get("current_price", 0.0))), 2)
-                    if cur_etf_p > 0 and epos.get("current_price") != cur_etf_p:
-                        epos["current_price"] = cur_etf_p
-                        etf_dirty = True
-            if etf_dirty:
-                etf_state["positions"] = etf_positions
-                self.db.save_kv("etf_sleeve_state", etf_state)
+        # Strictly synchronize ETF sleeve positions & cash against live Alpaca ETF holdings
+        new_etf_positions: dict[str, dict] = {}
+        etf_synced: list[dict] = []
+        for sym, ap in alpaca_pos_map.items():
+            if sym not in all_etf_sleeve_syms:
+                continue
+            qty_val = int(float(ap.get("qty", 0)))
+            if qty_val <= 0:
+                continue
+            avg_p = round(float(ap.get("avg_entry_price", 0.0)), 4)
+            cur_p = round(float(ap.get("current_price", avg_p)), 2)
+            old_qty = int(float((old_etf_positions.get(sym) or {}).get("qty", 0)))
+            new_etf_positions[sym] = {
+                "symbol": sym,
+                "bucket": classify_etf_bucket(sym),
+                "name": DEFENSIVE_ETFS.get(sym) or EQUITY_BROAD_ETFS.get(sym) or sym,
+                "qty": qty_val,
+                "avg_price": avg_p,
+                "current_price": cur_p,
+            }
+            etf_synced.append({"symbol": sym, "old_qty": old_qty, "new_qty": qty_val, "avg_price": avg_p, "current_price": cur_p})
+
+        etf_removed = [str(k).upper() for k in old_etf_positions.keys() if str(k).upper() not in new_etf_positions]
+        if etf_capital_base is not None and etf_capital_base > 0:
+            cap_base = float(etf_capital_base)
+        elif etf_state.get("capital_base"):
+            cap_base = float(etf_state["capital_base"])
+        else:
+            old_cost = sum(
+                float(p.get("qty", 0)) * float(p.get("avg_price", 0.0))
+                for p in old_etf_positions.values()
+            )
+            cap_base = round(float(etf_state.get("cash", 0.0)) + old_cost, 2) or 200_000.0
+
+        etf_cost_basis = sum(p["qty"] * p["avg_price"] for p in new_etf_positions.values())
+        etf_cash = round(max(0.0, cap_base - etf_cost_basis), 2)
+        etf_state["capital_base"] = round(cap_base, 2)
+        etf_state["cash"] = etf_cash
+        etf_state["positions"] = new_etf_positions
+        if "orders" not in etf_state:
+            etf_state["orders"] = []
+        self.db.save_kv("etf_sleeve_state", etf_state)
 
         return {
             "synced": True,
@@ -1094,6 +1121,9 @@ class TradingBroker:
             "added": added,
             "updated": updated,
             "closed": closed,
+            "etf_synced": etf_synced,
+            "etf_removed": etf_removed,
+            "etf_cash": etf_cash,
             "updated_orders": updated_orders,
             "synced_at": datetime.now(timezone.utc).isoformat(),
         }
@@ -1138,3 +1168,42 @@ class TradingBroker:
             raise
         except Exception as exc:
             raise BrokerError(f"Alpaca ETF 模拟盘下单失败: {exc}") from exc
+
+    def get_portfolio_history(self, period: str = "1M", timeframe: str | None = None) -> dict:
+        """Fetch real account equity curve from Alpaca /v2/account/portfolio/history."""
+        if not self.use_alpaca:
+            return {"broker": "local_paper", "points": [], "base_value": 100_000.0}
+
+        tf_map = {"1D": "15Min", "1W": "1H", "1M": "1D", "3M": "1D", "1A": "1D"}
+        p_norm = period.upper() if period.upper() in tf_map else "1M"
+        tf = timeframe or tf_map[p_norm]
+
+        resp = self._alpaca_request(
+            "GET",
+            "/v2/account/portfolio/history",
+            params={"period": p_norm, "timeframe": tf},
+            timeout=10.0,
+        )
+        if resp.status_code >= 400:
+            raise BrokerError(self._extract_alpaca_error(resp))
+        data = resp.json() or {}
+        timestamps = data.get("timestamp") or []
+        equities = data.get("equity") or []
+        base_val = float(data.get("base_value") or 0.0)
+
+        points: list[dict] = []
+        for ts, eq in zip(timestamps, equities):
+            if eq is None:
+                continue
+            eq_f = float(eq)
+            if eq_f <= 0:
+                continue
+            points.append({"timestamp": int(ts), "equity": round(eq_f, 2)})
+
+        return {
+            "broker": "alpaca",
+            "period": p_norm,
+            "timeframe": tf,
+            "base_value": round(base_val, 2) if base_val > 0 else (points[0]["equity"] if points else 0.0),
+            "points": points,
+        }

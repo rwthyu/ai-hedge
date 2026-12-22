@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Filter,
   Plus,
@@ -18,6 +18,7 @@ import { api, StrategyConfig } from '../services/api';
 
 interface Props {
   config: StrategyConfig | null;
+  watchlist?: any;
   onSaveConfig: (cfg: StrategyConfig) => Promise<void>;
   onOpenChart: (symbol: string) => void;
   onSignalEnqueued?: () => Promise<void> | void;
@@ -56,6 +57,7 @@ def compute(df):
 
 export const CandidatePoolPage: React.FC<Props> = ({
   config,
+  watchlist,
   onSaveConfig,
   onOpenChart,
   onSignalEnqueued,
@@ -72,6 +74,31 @@ export const CandidatePoolPage: React.FC<Props> = ({
   const [mtMinComposite, setMtMinComposite] = useState<number>(1.0);
   const [mtAllowM4, setMtAllowM4] = useState<boolean>(true);
   const [enqueuedSyms, setEnqueuedSyms] = useState<Record<string, boolean>>({});
+  const enqueuingRef = useRef<Set<string>>(new Set());
+
+  const pendingSymbols = useMemo(() => {
+    const set = new Set<string>();
+    for (const s of watchlist?.signals || []) {
+      if (s?.status === 'pending_approval' && s?.symbol) {
+        set.add(String(s.symbol).toUpperCase());
+      }
+    }
+    return set;
+  }, [watchlist]);
+
+  const heldSymbols = useMemo(() => {
+    const set = new Set<string>();
+    for (const p of watchlist?.positions || []) {
+      if (p?.symbol) {
+        set.add(String(p.symbol).toUpperCase());
+      }
+    }
+    return set;
+  }, [watchlist]);
+
+  useEffect(() => {
+    setEnqueuedSyms({});
+  }, [watchlist]);
 
   // Tab 2: Combinatorial Screener Criteria & Custom Indicators
   const [scope, setScope] = useState<'nasdaq100_sp500_core' | 'broad_market' | 'current_universe'>('nasdaq100_sp500_core');
@@ -267,7 +294,12 @@ export const CandidatePoolPage: React.FC<Props> = ({
     }
   };
 
-  const handleEnqueueMt = async (sym: string) => {
+  const handleEnqueueMt = async (rawSym: string) => {
+    const sym = rawSym.trim().toUpperCase();
+    if (!sym || enqueuingRef.current.has(sym) || pendingSymbols.has(sym) || enqueuedSyms[sym] || heldSymbols.has(sym)) {
+      return;
+    }
+    enqueuingRef.current.add(sym);
     setMtLoading(true);
     try {
       const res = await api.enqueueMonthlyTrendSignal(sym);
@@ -275,8 +307,10 @@ export const CandidatePoolPage: React.FC<Props> = ({
       await onSignalEnqueued?.();
       setMsg(`已将 ${sym}（${res.signal?.suggested_shares ?? 0} 股，2×ATR 止损 $${res.signal?.initial_stop_price}）送入「择时执行」审批队列！`);
     } catch (e: any) {
+      await onSignalEnqueued?.();
       setMsg(`送入审批失败：${e.message}`);
     } finally {
+      enqueuingRef.current.delete(sym);
       setMtLoading(false);
     }
   };
@@ -577,16 +611,31 @@ export const CandidatePoolPage: React.FC<Props> = ({
                 </td>
                 <td>
                   <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                    {mode === 'buy' ? (
-                      enqueuedSyms[m.symbol] ? (
-                        <button
-                          className="btn btn-success"
-                          style={{ padding: '4px 8px', fontSize: 11 }}
-                          onClick={() => onOpenExecution?.(m.symbol)}
-                        >
-                          已入队列 · 去审批 →
-                        </button>
-                      ) : (
+                    {mode === 'buy' ? (() => {
+                      const symUpper = String(m.symbol || '').toUpperCase();
+                      if (heldSymbols.has(symUpper)) {
+                        return (
+                          <button
+                            className="btn"
+                            style={{ padding: '4px 8px', fontSize: 11 }}
+                            onClick={() => onOpenExecution?.(m.symbol)}
+                          >
+                            已持仓 · 查看 →
+                          </button>
+                        );
+                      }
+                      if (pendingSymbols.has(symUpper) || enqueuedSyms[symUpper]) {
+                        return (
+                          <button
+                            className="btn btn-success"
+                            style={{ padding: '4px 8px', fontSize: 11 }}
+                            onClick={() => onOpenExecution?.(m.symbol)}
+                          >
+                            已入队列 · 去审批 →
+                          </button>
+                        );
+                      }
+                      return (
                         <button
                           className="btn btn-primary"
                           style={{ padding: '4px 8px', fontSize: 11 }}
@@ -595,8 +644,8 @@ export const CandidatePoolPage: React.FC<Props> = ({
                         >
                           <Send size={12} /> 送入执行队列
                         </button>
-                      )
-                    ) : (
+                      );
+                    })() : (
                       <span className="badge badge-amber" style={{ fontSize: 11 }}>
                         勿追高·等回踩
                       </span>
@@ -881,14 +930,41 @@ export const CandidatePoolPage: React.FC<Props> = ({
                         >
                           确认剔除 {rep.sell_symbol}
                         </button>
-                        <button
-                          className="btn btn-primary"
-                          style={{ padding: '5px 10px', fontSize: 11.5 }}
-                          disabled={mtLoading}
-                          onClick={() => handleEnqueueMt(rep.buy_symbol)}
-                        >
-                          <Send size={12} /> 送入 {rep.buy_symbol} 入队列
-                        </button>
+                        {(() => {
+                          const buyUpper = String(rep.buy_symbol || '').toUpperCase();
+                          if (heldSymbols.has(buyUpper)) {
+                            return (
+                              <button
+                                className="btn"
+                                style={{ padding: '5px 10px', fontSize: 11.5 }}
+                                onClick={() => onOpenExecution?.(rep.buy_symbol)}
+                              >
+                                已持仓 · 查看 →
+                              </button>
+                            );
+                          }
+                          if (pendingSymbols.has(buyUpper) || enqueuedSyms[buyUpper]) {
+                            return (
+                              <button
+                                className="btn btn-success"
+                                style={{ padding: '5px 10px', fontSize: 11.5 }}
+                                onClick={() => onOpenExecution?.(rep.buy_symbol)}
+                              >
+                                已入队列 · 去审批 →
+                              </button>
+                            );
+                          }
+                          return (
+                            <button
+                              className="btn btn-primary"
+                              style={{ padding: '5px 10px', fontSize: 11.5 }}
+                              disabled={mtLoading}
+                              onClick={() => handleEnqueueMt(rep.buy_symbol)}
+                            >
+                              <Send size={12} /> 送入 {rep.buy_symbol} 入队列
+                            </button>
+                          );
+                        })()}
                       </div>
                     </div>
                   ))}

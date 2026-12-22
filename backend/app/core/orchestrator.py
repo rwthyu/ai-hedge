@@ -190,8 +190,31 @@ class QuantOrchestrator:
                     sig.status = "executed"
                 except BrokerError as exc:
                     sig.notes = f"{sig.notes} | 自动下单拦截: {exc}"
-            self.db.save_signal(sig.model_dump())
-            signals.append(sig)
+            if sig.status == "executed":
+                self.db.save_signal(sig.model_dump())
+                self.db.expire_other_pending_signals(sym, exclude_signal_id=sig.id)
+                signals.append(sig)
+            elif sig.status == "pending_approval":
+                if self.db.get_position(sym) is not None:
+                    sig.status = "expired"
+                    sig.notes = f"{sig.notes} | 已持有仓位，跳过重复入审批队列"
+                    self.db.save_signal(sig.model_dump())
+                    signals.append(sig)
+                else:
+                    existing_pending = self.db.find_pending_signal(sym)
+                    if existing_pending is not None:
+                        if existing_pending.get("strategy_style") == "monthly_macd_trend":
+                            signals.append(IntradaySignal.model_validate(existing_pending))
+                        else:
+                            sig.id = existing_pending["id"]
+                            self.db.save_signal(sig.model_dump())
+                            signals.append(sig)
+                    else:
+                        self.db.save_signal(sig.model_dump())
+                        signals.append(sig)
+            else:
+                self.db.save_signal(sig.model_dump())
+                signals.append(sig)
 
         # Refresh dynamic rules & MA20 pullback probabilities for open positions
         for pos in self.broker.list_positions():
@@ -291,7 +314,9 @@ class QuantOrchestrator:
 
         if self.broker.use_alpaca:
             try:
-                reconcile_summary = self.broker.reconcile_with_alpaca()
+                reconcile_summary = self.broker.reconcile_with_alpaca(
+                    etf_capital_base=cfg.portfolio_allocation.etf_sleeve_capital_usd
+                )
             except Exception as exc:
                 errors.append(f"reconcile: {exc}")
                 reconcile_summary = {"synced": False, "broker": "alpaca", "error": str(exc)}

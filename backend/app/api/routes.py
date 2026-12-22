@@ -31,6 +31,7 @@ _CHART_CACHE_LOCK = threading.Lock()
 _CHART_CACHE_TTL_SEC = 60.0
 _CHART_CANDLES_CACHE: dict[tuple[str, str, int], tuple[float, dict]] = {}
 _CHART_INDICES_CACHE: dict[tuple[str, int], tuple[float, dict]] = {}
+_SIGNAL_QUEUE_LOCK = threading.Lock()
 
 
 class CircuitBreakerRequest(BaseModel):
@@ -248,44 +249,140 @@ def get_watchlist(request: Request):
     equity = float(risk.equity or 0.0)
 
     enriched_positions = []
+    etf_positions = []
     stock_value = 0.0
+    stock_cost_basis = 0.0
+    stock_unrealized_pnl = 0.0
     stock_count = 0
     etf_value = 0.0
+    etf_cost_basis = 0.0
+    etf_unrealized_pnl = 0.0
     etf_equity_value = 0.0
     etf_defensive_value = 0.0
     etf_count = 0
     etf_set = {s.upper() for s in (cfg.universe.etfs or [])}
+    seen_syms: set[str] = set()
+    loader = getattr(request.app.state, "data_loader", None)
+    constituent_names: dict[str, str] = {}
+    if loader is not None:
+        try:
+            import json as _json
+            from pathlib import Path as _Path
+
+            c_file = _Path(loader.cache_dir) / "index_constituents.json"
+            if c_file.exists():
+                c_items = (_json.loads(c_file.read_text(encoding="utf-8")) or {}).get("items") or {}
+                constituent_names = {str(k).upper(): str(v.get("name") or "") for k, v in c_items.items() if isinstance(v, dict)}
+        except Exception:
+            constituent_names = {}
+
+    def _resolve_symbol_name(sym_raw: str) -> str:
+        su = str(sym_raw or "").strip().upper()
+        if not su:
+            return ""
+        if su in DEFENSIVE_ETFS:
+            return DEFENSIVE_ETFS[su]
+        if su in EQUITY_BROAD_ETFS:
+            return EQUITY_BROAD_ETFS[su]
+        if constituent_names.get(su):
+            return constituent_names[su]
+        if loader is not None:
+            try:
+                import json as _json
+                from pathlib import Path as _Path
+
+                m_file = _Path(loader.cache_dir) / f"{su}_meta.json"
+                if m_file.exists():
+                    nm = str((_json.loads(m_file.read_text(encoding="utf-8")) or {}).get("name") or "")
+                    if nm:
+                        constituent_names[su] = nm
+                        return nm
+            except Exception:
+                pass
+        return su
 
     for p in positions:
         d = p.model_dump()
         sym_u = p.symbol.upper()
+        seen_syms.add(sym_u)
         market_value = p.qty * p.current_price
         cost_basis = p.qty * p.avg_entry_price
+        upl = float(p.unrealized_pnl or (market_value - cost_basis))
         is_etf = (sym_u in etf_set) or (sym_u in DEFENSIVE_ETFS) or (sym_u in EQUITY_BROAD_ETFS)
         if is_etf:
             asset_class = "etf"
             etf_bucket = "defensive" if sym_u in DEFENSIVE_ETFS else "equity_broad"
             etf_value += market_value
+            etf_cost_basis += cost_basis
+            etf_unrealized_pnl += upl
             etf_count += 1
             if etf_bucket == "defensive":
                 etf_defensive_value += market_value
             else:
                 etf_equity_value += market_value
+            d["name"] = _resolve_symbol_name(sym_u)
         else:
             asset_class = "stock"
             etf_bucket = None
             stock_value += market_value
+            stock_cost_basis += cost_basis
+            stock_unrealized_pnl += upl
             stock_count += 1
+            d["name"] = _resolve_symbol_name(sym_u)
 
         d["asset_class"] = asset_class
         d["etf_bucket"] = etf_bucket
         d["market_value"] = round(market_value, 2)
-        d["unrealized_pnl_pct"] = round(p.unrealized_pnl / cost_basis, 4) if cost_basis > 0 else 0.0
+        d["unrealized_pnl_pct"] = round(upl / cost_basis, 4) if cost_basis > 0 else 0.0
         d["portfolio_weight_pct"] = round(market_value / equity, 4) if equity > 0 else 0.0
-        d["holdings_weight_pct"] = (
-            round(market_value / total_holdings_value, 4) if total_holdings_value > 0 else 0.0
-        )
         enriched_positions.append(d)
+
+    # Also include ETF sleeve positions (stored in etf_sleeve_state) so Overview & Dual-Sleeve summary reflect live ETF holdings
+    etf_state = db.load_kv("etf_sleeve_state") or {}
+    for esym, epos in (etf_state.get("positions") or {}).items():
+        sym_u = str(epos.get("symbol") or esym).upper()
+        qty_e = int(float(epos.get("qty", 0)))
+        if qty_e <= 0 or sym_u in seen_syms:
+            continue
+        avg_e = float(epos.get("avg_price", 0.0))
+        cur_e = float(epos.get("current_price", avg_e))
+        mv_e = qty_e * cur_e
+        cb_e = qty_e * avg_e
+        upl_e = round(mv_e - cb_e, 2)
+        bucket_e = epos.get("bucket") or ("defensive" if sym_u in DEFENSIVE_ETFS else "equity_broad")
+        etf_value += mv_e
+        etf_cost_basis += cb_e
+        etf_unrealized_pnl += upl_e
+        etf_count += 1
+        if bucket_e == "defensive":
+            etf_defensive_value += mv_e
+        else:
+            etf_equity_value += mv_e
+        etf_positions.append(
+            {
+                "symbol": sym_u,
+                "name": epos.get("name") or DEFENSIVE_ETFS.get(sym_u) or EQUITY_BROAD_ETFS.get(sym_u) or sym_u,
+                "asset_class": "etf",
+                "etf_bucket": bucket_e,
+                "qty": qty_e,
+                "avg_entry_price": round(avg_e, 4),
+                "current_price": round(cur_e, 2),
+                "market_value": round(mv_e, 2),
+                "unrealized_pnl": upl_e,
+                "unrealized_pnl_pct": round(upl_e / cb_e, 4) if cb_e > 0 else 0.0,
+                "portfolio_weight_pct": round(mv_e / equity, 4) if equity > 0 else 0.0,
+            }
+        )
+
+    total_holdings_value = stock_value + etf_value
+    for d in enriched_positions:
+        d["holdings_weight_pct"] = (
+            round(d["market_value"] / total_holdings_value, 4) if total_holdings_value > 0 else 0.0
+        )
+    for d in etf_positions:
+        d["holdings_weight_pct"] = (
+            round(d["market_value"] / total_holdings_value, 4) if total_holdings_value > 0 else 0.0
+        )
 
     latest_scan = db.load_kv("latest_monthly_trend_scan") or {}
     macro_regime = str(latest_scan.get("macro_regime") or cfg.portfolio_allocation.active_regime or "bull")
@@ -367,12 +464,17 @@ def get_watchlist(request: Request):
             cached_temp = latest_scan.get("market_temperature")
 
     acct_kv = db.load_kv("paper_account") or {}
-    initial_cap = float(acct_kv.get("initial_capital") or 100_000.0)
+    if broker.use_alpaca:
+        initial_cap = float(cfg.portfolio_allocation.total_capital_usd or 300_000.0)
+    else:
+        initial_cap = float(acct_kv.get("initial_capital") or 100_000.0)
     total_pnl_usd = round(equity - initial_cap, 2)
     total_pnl_pct = round(total_pnl_usd / initial_cap, 4) if initial_cap > 0 else 0.0
     daily_pct = float(risk.daily_pnl_pct or 0.0)
     daily_pnl_usd = round(equity * daily_pct / (1.0 + daily_pct), 2) if (1.0 + daily_pct) > 1e-6 else 0.0
-    unrealized_pnl_usd = round(sum(float(p.unrealized_pnl or 0.0) for p in positions), 2)
+    unrealized_pnl_usd = round(stock_unrealized_pnl + etf_unrealized_pnl, 2)
+    stock_pnl_pct = round(stock_unrealized_pnl / stock_cost_basis, 4) if stock_cost_basis > 0 else 0.0
+    etf_pnl_pct = round(etf_unrealized_pnl / etf_cost_basis, 4) if etf_cost_basis > 0 else 0.0
 
     dual_sleeve_summary = {
         "total_equity": round(equity, 2),
@@ -382,6 +484,7 @@ def get_watchlist(request: Request):
         "daily_pnl_usd": daily_pnl_usd,
         "daily_pnl_pct": round(daily_pct, 5),
         "unrealized_pnl_usd": unrealized_pnl_usd,
+        "total_positions_count": stock_count + etf_count,
         "total_invested": round(total_holdings_value, 2),
         "available_cash": round(float(risk.cash or 0.0), 2),
         "cash_reserve_pct": round(float(risk.cash_reserve_pct or 0.0), 4),
@@ -392,6 +495,9 @@ def get_watchlist(request: Request):
         "market_temperature": cached_temp,
         "stock_sleeve": {
             "market_value": round(stock_value, 2),
+            "cost_basis": round(stock_cost_basis, 2),
+            "unrealized_pnl": round(stock_unrealized_pnl, 2),
+            "unrealized_pnl_pct": stock_pnl_pct,
             "cap_usd": round(stock_cap, 2),
             "pct_of_equity": stock_pct_eq,
             "cap_usage_pct": round(stock_value / max(stock_cap, 1.0), 4),
@@ -402,6 +508,9 @@ def get_watchlist(request: Request):
         },
         "etf_sleeve": {
             "market_value": round(etf_value, 2),
+            "cost_basis": round(etf_cost_basis, 2),
+            "unrealized_pnl": round(etf_unrealized_pnl, 2),
+            "unrealized_pnl_pct": etf_pnl_pct,
             "equity_etf_value": round(etf_equity_value, 2),
             "defensive_etf_value": round(etf_defensive_value, 2),
             "cap_usd": round(etf_cap, 2),
@@ -421,10 +530,23 @@ def get_watchlist(request: Request):
         },
     }
 
+    enriched_signals = []
+    for sig_d in db.list_signals(limit=50):
+        sig_copy = dict(sig_d)
+        sig_copy["name"] = _resolve_symbol_name(sig_copy.get("symbol", ""))
+        enriched_signals.append(sig_copy)
+
+    enriched_orders = []
+    for o in broker.list_orders(limit=50):
+        od = o.model_dump()
+        od["name"] = _resolve_symbol_name(od.get("symbol", ""))
+        enriched_orders.append(od)
+
     return {
-        "signals": db.list_signals(limit=50),
+        "signals": enriched_signals,
         "positions": enriched_positions,
-        "orders": [o.model_dump() for o in broker.list_orders(limit=50)],
+        "etf_positions": etf_positions,
+        "orders": enriched_orders,
         "risk": risk.model_dump(),
         "dual_sleeve_summary": dual_sleeve_summary,
         "last_lifecycle_check": db.load_kv("last_lifecycle_check"),
@@ -433,11 +555,171 @@ def get_watchlist(request: Request):
 
 @router.post("/execution/sync-alpaca")
 def sync_alpaca(request: Request):
+    cfg = request.app.state.config_manager.load()
     try:
-        sync = request.app.state.broker.reconcile_with_alpaca()
+        sync = request.app.state.broker.reconcile_with_alpaca(
+            etf_capital_base=cfg.portfolio_allocation.etf_sleeve_capital_usd
+        )
     except BrokerError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"sync": sync, "watchlist": get_watchlist(request)}
+
+
+@router.get("/execution/portfolio-curve")
+def get_portfolio_curve(request: Request, period: str = "auto"):
+    """Return actual portfolio cumulative return (%) curve benchmarked against S&P 500 (SPY)."""
+    import pandas as pd
+
+    broker = request.app.state.broker
+    loader = request.app.state.data_loader
+    cfg = request.app.state.config_manager.load()
+    risk = broker.get_risk_status(cfg.risk_execution)
+
+    req_period = period.strip().upper()
+    if req_period not in ("AUTO", "1D", "1W", "1M", "3M", "1A"):
+        req_period = "AUTO"
+
+    hist_pts: list[dict] = []
+    used_period = "1M"
+    used_tf = "1D"
+    base_eq = float(cfg.portfolio_allocation.total_capital_usd or 300_000.0)
+
+    if broker.use_alpaca:
+        try:
+            if req_period == "AUTO":
+                h1m = broker.get_portfolio_history("1M", "1D")
+                if len(h1m.get("points", [])) >= 3:
+                    hist_pts = h1m["points"]
+                    used_period, used_tf = "1M", "1D"
+                    base_eq = float(h1m.get("base_value") or base_eq)
+                else:
+                    h1d = broker.get_portfolio_history("1D", "15Min")
+                    hist_pts = h1d.get("points", [])
+                    used_period, used_tf = "1D", "15Min"
+                    base_eq = float(h1d.get("base_value") or base_eq)
+            else:
+                h = broker.get_portfolio_history(req_period)
+                hist_pts = h.get("points", [])
+                used_period = h.get("period", req_period)
+                used_tf = h.get("timeframe", "1D")
+                base_eq = float(h.get("base_value") or base_eq)
+        except Exception:
+            hist_pts = []
+
+        # Append live mark-to-market point if latest point is older or daily history hasn't closed today
+        live_eq = round(float(risk.equity or 0.0), 2)
+        now_ts = int(datetime.now(timezone.utc).timestamp())
+        if live_eq > 0:
+            if not hist_pts:
+                hist_pts = [
+                    {"timestamp": now_ts - 3600, "equity": round(base_eq, 2)},
+                    {"timestamp": now_ts, "equity": live_eq},
+                ]
+            elif used_tf == "1D" and (now_ts - int(hist_pts[-1]["timestamp"]) > 3600 or abs(hist_pts[-1]["equity"] - live_eq) > 1.0):
+                hist_pts.append({"timestamp": now_ts, "equity": live_eq})
+    else:
+        # Local paper fallback: synthesize from latest backtest or current equity
+        used_period = "1M" if req_period == "AUTO" else req_period
+        used_tf = "1D"
+        now_ts = int(datetime.now(timezone.utc).timestamp())
+        acct = request.app.state.db.load_kv("paper_account") or {}
+        base_eq = float(acct.get("initial_capital") or 100_000.0)
+        live_eq = round(float(risk.equity or base_eq), 2)
+        hist_pts = [
+            {"timestamp": now_ts - 86400, "equity": round(base_eq, 2)},
+            {"timestamp": now_ts, "equity": live_eq},
+        ]
+
+    if not hist_pts:
+        return {
+            "broker": "alpaca" if broker.use_alpaca else "local_paper",
+            "period": used_period,
+            "timeframe": used_tf,
+            "base_equity": round(base_eq, 2),
+            "current_equity": round(float(risk.equity or base_eq), 2),
+            "portfolio_return_pct": 0.0,
+            "spy_return_pct": 0.0,
+            "alpha_pct": 0.0,
+            "max_drawdown_pct": 0.0,
+            "pnl_usd": 0.0,
+            "points": [],
+        }
+
+    # Load SPY benchmark series at matching resolution
+    spy_series = pd.Series(dtype=float)
+    try:
+        if used_tf in ("15Min", "1H"):
+            itv = "15m" if used_tf == "15Min" else "1H"
+            spy_df = loader.load_intraday_ohlcv("SPY", timeframe=itv)
+        else:
+            spy_df = loader.load_daily_ohlcv("SPY", years=2)
+        if spy_df is not None and len(spy_df) > 0:
+            s_idx = spy_df.index
+            if getattr(s_idx, "tz", None) is None:
+                s_idx = s_idx.tz_localize("UTC")
+            else:
+                s_idx = s_idx.tz_convert("UTC")
+            spy_series = pd.Series(spy_df["close"].astype(float).to_numpy(), index=s_idx).sort_index()
+            spy_series = spy_series[~spy_series.index.duplicated(keep="last")]
+    except Exception:
+        spy_series = pd.Series(dtype=float)
+
+    first_eq = float(hist_pts[0]["equity"]) if hist_pts[0]["equity"] > 0 else max(base_eq, 1.0)
+    # Use base_eq if it's close to first_eq (same starting capital)
+    ref_eq = base_eq if (base_eq > 0 and used_period == "1D") else first_eq
+
+    spy_vals: list[float | None] = []
+    for pt in hist_pts:
+        dt_utc = pd.Timestamp(int(pt["timestamp"]), unit="s", tz="UTC")
+        if len(spy_series) > 0:
+            pos = spy_series.index.searchsorted(dt_utc, side="right") - 1
+            pos = max(0, min(pos, len(spy_series) - 1))
+            spy_vals.append(float(spy_series.iloc[pos]))
+        else:
+            spy_vals.append(None)
+
+    base_spy = next((v for v in spy_vals if v is not None and v > 0), None)
+
+    curve: list[dict] = []
+    peak_eq = ref_eq
+    max_dd = 0.0
+    for pt, sv in zip(hist_pts, spy_vals):
+        eq_v = float(pt["equity"])
+        if eq_v > peak_eq:
+            peak_eq = eq_v
+        dd = (eq_v - peak_eq) / max(peak_eq, 1e-6)
+        if dd < max_dd:
+            max_dd = dd
+
+        dt_utc = datetime.fromtimestamp(int(pt["timestamp"]), tz=timezone.utc)
+        lbl = dt_utc.strftime("%H:%M") if used_period == "1D" else (dt_utc.strftime("%m-%d %H:%M") if used_period == "1W" else dt_utc.strftime("%Y-%m-%d"))
+        p_ret = round((eq_v / max(ref_eq, 1e-6) - 1.0) * 100.0, 3)
+        s_ret = round(((sv / base_spy) - 1.0) * 100.0, 3) if (sv is not None and base_spy) else 0.0
+        curve.append(
+            {
+                "timestamp": int(pt["timestamp"]),
+                "date": lbl,
+                "equity": round(eq_v, 2),
+                "portfolio_return_pct": p_ret,
+                "spy_return_pct": s_ret,
+                "alpha_pct": round(p_ret - s_ret, 3),
+            }
+        )
+
+    last_pt = curve[-1]
+    return {
+        "broker": "alpaca" if broker.use_alpaca else "local_paper",
+        "period": used_period,
+        "timeframe": used_tf,
+        "base_equity": round(ref_eq, 2),
+        "current_equity": last_pt["equity"],
+        "portfolio_return_pct": last_pt["portfolio_return_pct"],
+        "spy_return_pct": last_pt["spy_return_pct"],
+        "alpha_pct": last_pt["alpha_pct"],
+        "max_drawdown_pct": round(max_dd * 100.0, 2),
+        "pnl_usd": round(last_pt["equity"] - ref_eq, 2),
+        "points": curve,
+    }
 
 
 @router.post("/execution/run-lifecycle")
@@ -482,29 +764,35 @@ def approve_signal(signal_id: str, request: Request):
     db = request.app.state.db
     broker = request.app.state.broker
     cfg = request.app.state.config_manager.load()
-    sig = db.get_signal(signal_id)
-    if not sig:
-        raise HTTPException(status_code=404, detail="未找到该入场信号")
-    if sig["status"] == "executed":
-        raise HTTPException(status_code=400, detail="该信号已执行，禁止重复下单")
-    sector_map = _build_sector_lookup(request, [sig["symbol"]])
-    try:
-        order, pos = broker.submit_entry_order(
-            symbol=sig["symbol"],
-            asset_type=sig.get("asset_type", "stock"),
-            qty=int(sig["suggested_shares"]),
-            limit_price=float(sig["entry_price"]),
-            stop_price=float(sig["initial_stop_price"]),
-            risk_cfg=cfg.risk_execution,
-            reason=f"Semi-Auto Web 人工审批下单 ({sig['signal_type']})",
-            strategy_style=sig.get("strategy_style", "swing_3stage"),
-            sector=sector_map.get(sig["symbol"].upper()),
-            sector_map=sector_map,
-        )
-    except BrokerError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    with _SIGNAL_QUEUE_LOCK:
+        sig = db.get_signal(signal_id)
+        if not sig:
+            raise HTTPException(status_code=404, detail="未找到该入场信号")
+        if sig["status"] == "executed":
+            raise HTTPException(status_code=400, detail="该信号已执行，禁止重复下单")
+        if sig["status"] != "pending_approval":
+            raise HTTPException(
+                status_code=400, detail=f"该信号状态为 {sig['status']}，不可审批下单"
+            )
+        sector_map = _build_sector_lookup(request, [sig["symbol"]])
+        try:
+            order, pos = broker.submit_entry_order(
+                symbol=sig["symbol"],
+                asset_type=sig.get("asset_type", "stock"),
+                qty=int(sig["suggested_shares"]),
+                limit_price=float(sig["entry_price"]),
+                stop_price=float(sig["initial_stop_price"]),
+                risk_cfg=cfg.risk_execution,
+                reason=f"Semi-Auto Web 人工审批下单 ({sig['signal_type']})",
+                strategy_style=sig.get("strategy_style", "swing_3stage"),
+                sector=sector_map.get(sig["symbol"].upper()),
+                sector_map=sector_map,
+            )
+        except BrokerError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    db.update_signal_status(signal_id, "executed")
+        db.update_signal_status(signal_id, "executed")
+        db.expire_other_pending_signals(sig["symbol"], exclude_signal_id=signal_id)
     return {"order": order, "position": pos}
 
 
@@ -1770,77 +2058,89 @@ def enqueue_monthly_trend_signal(symbol: str, request: Request):
     cfg = request.app.state.config_manager.load()
     broker = request.app.state.broker
 
-    latest_scan = db.load_kv("latest_monthly_trend_scan") or {}
-    match = next((m for m in latest_scan.get("matches") or [] if m.get("symbol") == sym), None)
-    if not match:
-        raise HTTPException(status_code=404, detail=f"未在最新月线趋势扫描结果中找到 {sym}")
+    with _SIGNAL_QUEUE_LOCK:
+        if db.get_position(sym) is not None:
+            raise HTTPException(
+                status_code=409,
+                detail=f"已持有 {sym} 仓位，无需重复送入开仓审批队列",
+            )
+        if db.find_pending_signal(sym) is not None:
+            raise HTTPException(
+                status_code=409,
+                detail=f"{sym} 已在「择时执行」审批队列中（待审批），请勿重复送入",
+            )
 
-    risk_status = broker.get_risk_status(cfg.risk_execution)
-    current_invested = sum(p.qty * p.current_price for p in broker.list_positions())
-    effective_max_exp = float(
-        latest_scan.get("effective_max_exposure_pct") or cfg.risk_execution.max_total_exposure_pct
-    )
-    effective_risk_cfg = cfg.risk_execution.model_copy(
-        update={"max_total_exposure_pct": effective_max_exp}
-    )
-    base_shares, _, _ = calculate_position_size(
-        equity=risk_status.equity,
-        entry_price=float(match["close"]),
-        initial_stop_price=float(match["initial_stop_price"]),
-        risk_cfg=effective_risk_cfg,
-        current_invested_value=current_invested,
-    )
-    scale = float(match.get("size_scale") or 0.5)
-    regime_scale = float(
-        match.get("regime_scale")
-        or latest_scan.get("regime_scale")
-        or (1.0 if latest_scan.get("spy_above_ma200", True) else 0.5)
-    )
-    effective_scale = max(0.25, (scale if scale > 0 else 0.5) * regime_scale)
-    shares = max(1, int(base_shares * effective_scale)) if base_shares > 0 else 0
-    if shares <= 0:
-        raise HTTPException(status_code=400, detail=f"当前可用仓位空间不足，无法为 {sym} 分配股数")
+        latest_scan = db.load_kv("latest_monthly_trend_scan") or {}
+        match = next((m for m in latest_scan.get("matches") or [] if m.get("symbol") == sym), None)
+        if not match:
+            raise HTTPException(status_code=404, detail=f"未在最新月线趋势扫描结果中找到 {sym}")
 
-    one_r = float(match["one_r"])
-    entry_p = float(match["close"])
-    sg = match.get("signal_group")
-    if sg == "buy_delayed_pullback":
-        signal_desc = f"🏆 过热金叉后回踩MA20 (金叉日 {match.get('cross_date')})"
-    elif sg == "buy_bb_breakout":
-        signal_desc = "🚀 布林收口放量突破20日新高 (B1)"
-    elif sg == "buy_obos_oversold":
-        signal_desc = "💎 OBOS上穿20超卖黄金坑 (O1)"
-    else:
-        signal_desc = f"日线MA20/50金叉 ({match.get('cross_date')})"
-    if regime_scale <= 0.5:
-        regime_note = " · 熊市A级半仓(0.5x)"
-    elif regime_scale < 1.0:
-        regime_note = " · 中性震荡缩仓(0.75x)"
-    else:
-        regime_note = ""
-    stock_alerts = (match.get("stock_risk") or {}).get("alerts") or []
-    risk_note = f" · 风险提示: {'/'.join(stock_alerts[:2])}" if stock_alerts else ""
-    sig = IntradaySignal(
-        id=f"mt-{uuid.uuid4().hex[:10]}",
-        run_id="monthly_trend",
-        symbol=sym,
-        asset_type="stock",
-        timeframe="1D",
-        detected_at=datetime.now(timezone.utc).isoformat(),
-        signal_type="pullback_ema",
-        entry_price=entry_p,
-        initial_stop_price=float(match["initial_stop_price"]),
-        one_r=one_r,
-        breakeven_trigger_price=float(match["breakeven_trigger_price"]),
-        scale_out_price=round(entry_p + 3.0 * one_r, 2),
-        suggested_shares=shares,
-        position_value=round(shares * entry_p, 2),
-        risk_amount=round(shares * one_r, 2),
-        composite_score=float(match.get("agent_composite_score") or 0.0),
-        win_rate_10d=0.0,
-        status="pending_approval",
-        notes=f"{match.get('monthly_label')} + {signal_desc} · {match.get('tier_label')}{regime_note}{risk_note}",
-        strategy_style="monthly_macd_trend",
-    )
-    db.save_signal(sig.model_dump())
+        risk_status = broker.get_risk_status(cfg.risk_execution)
+        current_invested = sum(p.qty * p.current_price for p in broker.list_positions())
+        effective_max_exp = float(
+            latest_scan.get("effective_max_exposure_pct") or cfg.risk_execution.max_total_exposure_pct
+        )
+        effective_risk_cfg = cfg.risk_execution.model_copy(
+            update={"max_total_exposure_pct": effective_max_exp}
+        )
+        base_shares, _, _ = calculate_position_size(
+            equity=risk_status.equity,
+            entry_price=float(match["close"]),
+            initial_stop_price=float(match["initial_stop_price"]),
+            risk_cfg=effective_risk_cfg,
+            current_invested_value=current_invested,
+        )
+        scale = float(match.get("size_scale") or 0.5)
+        regime_scale = float(
+            match.get("regime_scale")
+            or latest_scan.get("regime_scale")
+            or (1.0 if latest_scan.get("spy_above_ma200", True) else 0.5)
+        )
+        effective_scale = max(0.25, (scale if scale > 0 else 0.5) * regime_scale)
+        shares = max(1, int(base_shares * effective_scale)) if base_shares > 0 else 0
+        if shares <= 0:
+            raise HTTPException(status_code=400, detail=f"当前可用仓位空间不足，无法为 {sym} 分配股数")
+
+        one_r = float(match["one_r"])
+        entry_p = float(match["close"])
+        sg = match.get("signal_group")
+        if sg == "buy_delayed_pullback":
+            signal_desc = f"🏆 过热金叉后回踩MA20 (金叉日 {match.get('cross_date')})"
+        elif sg == "buy_bb_breakout":
+            signal_desc = "🚀 布林收口放量突破20日新高 (B1)"
+        elif sg == "buy_obos_oversold":
+            signal_desc = "💎 OBOS上穿20超卖黄金坑 (O1)"
+        else:
+            signal_desc = f"日线MA20/50金叉 ({match.get('cross_date')})"
+        if regime_scale <= 0.5:
+            regime_note = " · 熊市A级半仓(0.5x)"
+        elif regime_scale < 1.0:
+            regime_note = " · 中性震荡缩仓(0.75x)"
+        else:
+            regime_note = ""
+        stock_alerts = (match.get("stock_risk") or {}).get("alerts") or []
+        risk_note = f" · 风险提示: {'/'.join(stock_alerts[:2])}" if stock_alerts else ""
+        sig = IntradaySignal(
+            id=f"mt-{uuid.uuid4().hex[:10]}",
+            run_id="monthly_trend",
+            symbol=sym,
+            asset_type="stock",
+            timeframe="1D",
+            detected_at=datetime.now(timezone.utc).isoformat(),
+            signal_type="pullback_ema",
+            entry_price=entry_p,
+            initial_stop_price=float(match["initial_stop_price"]),
+            one_r=one_r,
+            breakeven_trigger_price=float(match["breakeven_trigger_price"]),
+            scale_out_price=round(entry_p + 3.0 * one_r, 2),
+            suggested_shares=shares,
+            position_value=round(shares * entry_p, 2),
+            risk_amount=round(shares * one_r, 2),
+            composite_score=float(match.get("agent_composite_score") or 0.0),
+            win_rate_10d=0.0,
+            status="pending_approval",
+            notes=f"{match.get('monthly_label')} + {signal_desc} · {match.get('tier_label')}{regime_note}{risk_note}",
+            strategy_style="monthly_macd_trend",
+        )
+        db.save_signal(sig.model_dump())
     return {"signal": sig.model_dump()}

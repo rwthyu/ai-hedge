@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { Check, X, Activity, Layers, RefreshCw, ShieldCheck } from 'lucide-react';
 import { api, PullbackReport } from '../services/api';
 
@@ -33,6 +33,17 @@ export const ExecutionPage: React.FC<Props> = ({
   }, [focusedSymbol]);
   const [probeResult, setProbeResult] = useState<{ pullback_report: PullbackReport; rule_summary: any } | null>(null);
   const [probing, setProbing] = useState(false);
+  const busySignalIdsRef = useRef<Set<string>>(new Set());
+
+  const handleActionOnce = async (id: string, fn: (sigId: string) => void | Promise<void>) => {
+    if (loading || busySignalIdsRef.current.has(id)) return;
+    busySignalIdsRef.current.add(id);
+    try {
+      await fn(id);
+    } finally {
+      busySignalIdsRef.current.delete(id);
+    }
+  };
 
   const runProbe = async () => {
     if (!probeSymbol.trim()) return;
@@ -210,10 +221,10 @@ export const ExecutionPage: React.FC<Props> = ({
                     <td>
                       {s.status === 'pending_approval' && (
                         <div style={{ display: 'flex', gap: 6 }}>
-                          <button className="btn btn-success" disabled={loading} onClick={() => onApprove(s.id)}>
+                          <button className="btn btn-success" disabled={loading} onClick={() => handleActionOnce(s.id, onApprove)}>
                             <Check size={12} /> 审批下单
                           </button>
-                          <button className="btn btn-danger" disabled={loading} onClick={() => onReject(s.id)}>
+                          <button className="btn btn-danger" disabled={loading} onClick={() => handleActionOnce(s.id, onReject)}>
                             <X size={12} /> 忽略
                           </button>
                         </div>

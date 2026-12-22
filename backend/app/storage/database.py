@@ -72,6 +72,7 @@ class StorageDB:
                 );
                 """
             )
+        self.deduplicate_pending_signals()
 
     def save_kv(self, key: str, value: Any) -> None:
         now = datetime.now(timezone.utc).isoformat()
@@ -211,6 +212,75 @@ class StorageDB:
         sig["status"] = status
         self.save_signal(sig)
         return sig
+
+    def find_pending_signal(
+        self, symbol: str, strategy_style: str | None = None
+    ) -> dict[str, Any] | None:
+        sym = symbol.strip().upper()
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT signal_json FROM intraday_signals
+                WHERE UPPER(symbol) = ? AND status = 'pending_approval'
+                ORDER BY detected_at DESC, rowid DESC
+                """,
+                (sym,),
+            ).fetchall()
+        for row in rows:
+            sig = json.loads(row["signal_json"])
+            if strategy_style is None or sig.get("strategy_style") == strategy_style:
+                return sig
+        return None
+
+    def expire_other_pending_signals(
+        self, symbol: str, exclude_signal_id: str | None = None
+    ) -> int:
+        sym = symbol.strip().upper()
+        expired_count = 0
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, signal_json FROM intraday_signals
+                WHERE UPPER(symbol) = ? AND status = 'pending_approval'
+                """,
+                (sym,),
+            ).fetchall()
+            for row in rows:
+                if exclude_signal_id and row["id"] == exclude_signal_id:
+                    continue
+                sig = json.loads(row["signal_json"])
+                sig["status"] = "expired"
+                conn.execute(
+                    "UPDATE intraday_signals SET status = 'expired', signal_json = ? WHERE id = ?",
+                    (json.dumps(sig, ensure_ascii=False), row["id"]),
+                )
+                expired_count += 1
+        return expired_count
+
+    def deduplicate_pending_signals(self) -> int:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, UPPER(symbol) AS sym FROM intraday_signals
+                WHERE status = 'pending_approval'
+                ORDER BY detected_at DESC, rowid DESC
+                """
+            ).fetchall()
+            seen: set[str] = set()
+            dup_ids: list[str] = []
+            for row in rows:
+                sym = row["sym"]
+                if sym in seen:
+                    dup_ids.append(row["id"])
+                else:
+                    seen.add(sym)
+            if dup_ids:
+                placeholders = ",".join("?" for _ in dup_ids)
+                conn.execute(
+                    f"DELETE FROM intraday_signals WHERE id IN ({placeholders})",
+                    dup_ids,
+                )
+        return len(dup_ids)
 
     def save_position(self, position: dict[str, Any]) -> None:
         now = datetime.now(timezone.utc).isoformat()

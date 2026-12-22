@@ -58,6 +58,12 @@ universe:
   - OKTA
   - DGX
   - BSX
+  - FOXA
+  - BR
+  - MCK
+  - ADP
+  - NET
+  - FOX
   etfs:
   - SPY
   - QQQ

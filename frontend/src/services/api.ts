@@ -190,6 +190,8 @@ export const api = {
   evaluatePullback: (symbol: string) =>
     req<any>(`/api/rules/evaluate-pullback/${symbol}`, { method: 'POST' }),
   getWatchlist: () => req<any>('/api/execution/watchlist'),
+  getPortfolioCurve: (period: string = 'auto') =>
+    req<any>(`/api/execution/portfolio-curve?period=${encodeURIComponent(period)}`),
   syncAlpaca: () => req<any>('/api/execution/sync-alpaca', { method: 'POST' }),
   runLifecycleCheck: () => req<any>('/api/execution/run-lifecycle', { method: 'POST' }),
   approveSignal: (id: string) => req<any>(`/api/execution/approve/${id}`, { method: 'POST' }),
