@@ -458,6 +458,15 @@ def main() -> None:
 
     print(f"Loaded {len(stock_feats)} cached stocks | SPY bars={len(spy_df)} ({str(spy_df.index[210])[:10]} ~ {str(spy_df.index[-1])[:10]})")
 
+    # Per-year active universe coverage audit
+    yr_counts: dict[int, int] = {}
+    for yr in range(int(spy_df.index[210].year), int(spy_df.index[-1].year) + 1):
+        yr_counts[yr] = sum(
+            1 for f in stock_feats.values()
+            if len(f["dates"]) > 0 and f["dates"][0].year <= yr <= f["dates"][-1].year
+        )
+    print("Per-year stock coverage:", " ".join(f"{y}:{c}" for y, c in yr_counts.items()))
+
     scenarios = [
         ("1_Baseline_12bps_O1_1.0x", dict(cost_bps_rt=12.0, enforce_sector_cap=False, o1_size_scale=1.0)),
         ("2_Hardened_12bps_Sec30_O1_0.6x", dict(cost_bps_rt=12.0, enforce_sector_cap=True, o1_size_scale=0.6)),
