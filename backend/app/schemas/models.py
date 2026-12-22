@@ -127,6 +127,9 @@ class RiskExecutionConfig(BaseModel):
     max_entry_orders_per_10m: int = Field(5, ge=1, le=50)
     max_entry_orders_per_day: int = Field(10, ge=1, le=100)
     enforce_cash_only_no_margin: bool = True
+    max_sector_exposure_pct: float = Field(0.30, ge=0.05, le=1.0)
+    max_positions_per_sector: int = Field(2, ge=1, le=10)
+    enforce_sector_cap: bool = True
 
 
 class RuleCondition(BaseModel):
@@ -202,6 +205,10 @@ class ChampionTracksConfig(BaseModel):
     enforce_macro_track_gating: bool = True
     macro_macd_timeframe: Literal["monthly", "weekly"] = "monthly"
     min_pattern_winrate_score: float = Field(default=0.0, ge=0.0, le=100.0)
+    o1_initial_size_scale: float = Field(default=0.60, ge=0.1, le=1.0)
+    slot_cap_bull: int = Field(default=6, ge=1, le=30)
+    slot_cap_neutral: int = Field(default=5, ge=1, le=30)
+    slot_cap_bear: int = Field(default=4, ge=1, le=30)
 
 
 class StrategyConfigModel(BaseModel):

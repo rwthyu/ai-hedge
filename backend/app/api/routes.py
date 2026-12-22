@@ -446,6 +446,37 @@ def run_lifecycle_check(request: Request):
     return {"lifecycle": result, "watchlist": get_watchlist(request)}
 
 
+def _build_sector_lookup(request: Request, extra_symbols: list[str] | None = None) -> dict[str, str]:
+    """Build symbol -> sector map from local constituents cache and metadata cache without network I/O."""
+    loader = request.app.state.data_loader
+    broker = request.app.state.broker
+    sector_map: dict[str, str] = {}
+    const_file = loader.cache_dir / "index_constituents.json"
+    if const_file.exists():
+        try:
+            import json
+
+            raw = json.loads(const_file.read_text(encoding="utf-8"))
+            items = raw.get("items") if isinstance(raw, dict) else None
+            if isinstance(items, dict):
+                for sym, info in items.items():
+                    sec = str((info or {}).get("sector") or "").strip()
+                    if sec:
+                        sector_map[sym.upper()] = sec
+        except Exception:
+            pass
+    check_syms = {p.symbol.upper() for p in broker.list_positions()}
+    for s in extra_symbols or []:
+        if s:
+            check_syms.add(str(s).upper())
+    for sym in check_syms:
+        if sym not in sector_map:
+            meta = loader.get_cached_metadata_fast(sym)
+            if meta and getattr(meta, "sector", None):
+                sector_map[sym] = str(meta.sector).strip()
+    return sector_map
+
+
 @router.post("/execution/approve/{signal_id}")
 def approve_signal(signal_id: str, request: Request):
     db = request.app.state.db
@@ -456,6 +487,7 @@ def approve_signal(signal_id: str, request: Request):
         raise HTTPException(status_code=404, detail="未找到该入场信号")
     if sig["status"] == "executed":
         raise HTTPException(status_code=400, detail="该信号已执行，禁止重复下单")
+    sector_map = _build_sector_lookup(request, [sig["symbol"]])
     try:
         order, pos = broker.submit_entry_order(
             symbol=sig["symbol"],
@@ -466,6 +498,8 @@ def approve_signal(signal_id: str, request: Request):
             risk_cfg=cfg.risk_execution,
             reason=f"Semi-Auto Web 人工审批下单 ({sig['signal_type']})",
             strategy_style=sig.get("strategy_style", "swing_3stage"),
+            sector=sector_map.get(sig["symbol"].upper()),
+            sector_map=sector_map,
         )
     except BrokerError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -527,6 +561,7 @@ def pyramid_add_position(symbol: str, payload: PyramidAddRequest, request: Reque
             status_code=400,
             detail=eval_sum.pyramiding_block_reason or "不满足金字塔加仓风控条件",
         )
+    sector_map = _build_sector_lookup(request, [sym])
     try:
         order, updated_pos = broker.submit_entry_order(
             symbol=sym,
@@ -537,6 +572,8 @@ def pyramid_add_position(symbol: str, payload: PyramidAddRequest, request: Reque
             risk_cfg=cfg.risk_execution,
             allow_pyramid_add=True,
             reason="回踩 20 日线高概率金字塔加仓",
+            sector=sector_map.get(sym),
+            sector_map=sector_map,
         )
         return {"order": order, "position": updated_pos}
     except BrokerError as exc:

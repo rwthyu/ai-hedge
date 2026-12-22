@@ -33,7 +33,7 @@ def create_app(
     cfg_mgr = ConfigManager(config_path=config_path)
     db = StorageDB(db_path=db_path)
     loader = MarketDataLoader(cache_dir=cache_dir, mode=data_mode)
-    council = AgentCouncil()
+    council = AgentCouncil(db=db)
     broker = TradingBroker(db=db, use_alpaca=False if data_mode == "synthetic" else None)
     orch = QuantOrchestrator(
         config_manager=cfg_mgr,

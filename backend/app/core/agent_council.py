@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import Any, Callable, Awaitable
 
 import httpx
@@ -336,12 +337,31 @@ class AgentCouncil:
     and aggregates using a deterministic Python formula + Risk Veto rule.
     """
 
-    def __init__(self, llm_caller: LLMCaller | None = None, timeout_sec: float = 20.0) -> None:
+    def __init__(
+        self,
+        llm_caller: LLMCaller | None = None,
+        timeout_sec: float = 20.0,
+        db: Any | None = None,
+        enable_daily_cache: bool = True,
+    ) -> None:
         self.llm_caller = llm_caller
         self.timeout_sec = timeout_sec
+        self.db = db
+        self.enable_daily_cache = enable_daily_cache
         self.api_key = os.getenv("LLM_API_KEY", "").strip()
         self.base_url = os.getenv("LLM_BASE_URL", "https://api.openai.com/v1").rstrip("/")
         self.model = os.getenv("LLM_MODEL", "gpt-4o-mini").strip()
+
+    @staticmethod
+    def _daily_cache_key(state: TickerAnalysisState) -> str:
+        today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        w = state.config.weights
+        cfg_fp = (
+            f"{w.trend_momentum:.2f}_{w.value_fundamental:.2f}_{w.event_catalyst:.2f}_{w.risk_contrarian:.2f}_"
+            f"{state.config.min_composite_score:.2f}_{state.config.risk_veto_threshold:.2f}_"
+            f"{state.config.earnings_blackout_days}_{state.metadata.days_to_earnings}"
+        )
+        return f"{today}:{state.symbol.upper()}:{cfg_fp}"
 
     def _has_live_llm(self) -> bool:
         return self.llm_caller is not None or bool(self.api_key)
@@ -390,7 +410,21 @@ class AgentCouncil:
 
         return FALLBACK_HANDLERS[role](state)
 
-    async def evaluate_ticker(self, state: TickerAnalysisState) -> CouncilDecision:
+    async def evaluate_ticker(
+        self,
+        state: TickerAnalysisState,
+        force_refresh: bool = False,
+    ) -> CouncilDecision:
+        cache_key = self._daily_cache_key(state)
+        if self.db is not None and self.enable_daily_cache and not force_refresh:
+            cache_store = self.db.load_kv("agent_daily_cache") or {}
+            cached_raw = cache_store.get(cache_key)
+            if isinstance(cached_raw, dict):
+                try:
+                    return CouncilDecision.model_validate(cached_raw)
+                except Exception:
+                    pass
+
         roles: list[AgentRole] = [
             "trend_momentum",
             "value_fundamental",
@@ -401,7 +435,17 @@ class AgentCouncil:
         verdicts = list(
             await asyncio.gather(*(self._run_single_agent(role, state) for role in roles))
         )
-        return self.aggregate_decision(state, verdicts)
+        decision = self.aggregate_decision(state, verdicts)
+
+        if self.db is not None and self.enable_daily_cache:
+            today_prefix = datetime.now(timezone.utc).strftime("%Y-%m-%d") + ":"
+            cache_store = self.db.load_kv("agent_daily_cache") or {}
+            # Prune stale prior-day entries to keep SQLite KV compact
+            pruned = {k: v for k, v in cache_store.items() if isinstance(k, str) and k.startswith(today_prefix)}
+            pruned[cache_key] = decision.model_dump()
+            self.db.save_kv("agent_daily_cache", pruned)
+
+        return decision
 
     @staticmethod
     def aggregate_decision(

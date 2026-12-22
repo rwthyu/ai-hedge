@@ -143,6 +143,13 @@ risk_execution:
   daily_loss_circuit_breaker: -0.03
   portfolio_drawdown_breaker: -0.1
   drawdown_tighten_atr_mult: 1.5
+  symbol_reentry_cooldown_hours: 24.0
+  max_entry_orders_per_10m: 5
+  max_entry_orders_per_day: 10
+  enforce_cash_only_no_margin: true
+  max_sector_exposure_pct: 0.3
+  max_positions_per_sector: 2
+  enforce_sector_cap: true
 dynamic_rules:
   pyramiding:
     enabled: true
@@ -208,3 +215,7 @@ champion_tracks:
   enforce_macro_track_gating: true
   macro_macd_timeframe: weekly
   min_pattern_winrate_score: 0.0
+  o1_initial_size_scale: 0.6
+  slot_cap_bull: 6
+  slot_cap_neutral: 5
+  slot_cap_bear: 4

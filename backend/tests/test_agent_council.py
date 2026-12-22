@@ -95,3 +95,44 @@ async def test_etf_value_agent_uses_etf_perspective():
     val_v = next(v for v in dec.verdicts if v.agent_name == "value_fundamental")
     assert "ETF" in val_v.reasoning
     assert dec.veto_reason is None
+
+
+@pytest.mark.asyncio
+async def test_agent_council_same_day_cache_idempotency(tmp_path):
+    from app.storage.database import StorageDB
+
+    db = StorageDB(db_path=tmp_path / "agent_cache.db")
+    call_count = 0
+
+    async def counting_llm(sys_p: str, user_p: str) -> str:
+        nonlocal call_count
+        call_count += 1
+        return json.dumps(
+            {
+                "agent_name": "trend_momentum",
+                "score": 2.5,
+                "stance": "bullish",
+                "confidence": 80,
+                "reasoning": "Cached test verdict",
+                "key_signals": ["Aligned"],
+                "key_risks": ["Low"],
+                "veto": False,
+            }
+        )
+
+    council = AgentCouncil(llm_caller=counting_llm, db=db, enable_daily_cache=True)
+    state = _make_state("stock", days_to_earnings=20)
+
+    dec1 = await council.evaluate_ticker(state)
+    assert call_count == 4
+
+    # Second call on the same day should hit SQLite cache with zero LLM calls
+    dec2 = await council.evaluate_ticker(state)
+    assert call_count == 4
+    assert dec2.composite_score == dec1.composite_score
+    assert dec2.consensus_label == dec1.consensus_label
+
+    # force_refresh=True bypasses cache
+    await council.evaluate_ticker(state, force_refresh=True)
+    assert call_count == 8
+

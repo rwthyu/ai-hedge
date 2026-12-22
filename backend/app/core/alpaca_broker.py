@@ -520,6 +520,8 @@ class TradingBroker:
         reason: str = "Intraday entry signal",
         strategy_style: Literal["swing_3stage", "monthly_macd_trend"] = "swing_3stage",
         idempotency_key: str | None = None,
+        sector: str | None = None,
+        sector_map: dict[str, str] | None = None,
     ) -> tuple[OrderRecord, PositionState]:
         """Submit limit entry + protective Stop-Market order with reconciliation, anti-runaway & circuit breaker checks."""
         with self._order_lock:
@@ -534,6 +536,8 @@ class TradingBroker:
                 reason=reason,
                 strategy_style=strategy_style,
                 idempotency_key=idempotency_key,
+                sector=sector,
+                sector_map=sector_map,
             )
 
     def _submit_entry_order_locked(
@@ -548,6 +552,8 @@ class TradingBroker:
         reason: str = "Intraday entry signal",
         strategy_style: Literal["swing_3stage", "monthly_macd_trend"] = "swing_3stage",
         idempotency_key: str | None = None,
+        sector: str | None = None,
+        sector_map: dict[str, str] | None = None,
     ) -> tuple[OrderRecord, PositionState]:
         if qty <= 0:
             raise BrokerError("下单股数必须大于 0")
@@ -593,6 +599,38 @@ class TradingBroker:
             raise BrokerError(
                 f"禁用融资拦截：下单金额 ${cost:,.2f} 超过账户可用现金 ${float(status.cash):,.2f}（严禁动用保证金杠杆）"
             )
+
+        # Gate 5: Hard sector concentration cap (stocks only, when sector is known)
+        target_sector = (sector or (sector_map or {}).get(symbol.upper()) or "").strip()
+        if (
+            asset_type == "stock"
+            and getattr(risk_cfg, "enforce_sector_cap", True)
+            and target_sector
+            and target_sector.lower() not in ("other", "unknown")
+        ):
+            s_map = {k.upper(): str(v).strip() for k, v in (sector_map or {}).items() if v}
+            same_sec_syms: set[str] = set()
+            same_sec_val = 0.0
+            for p in self.list_positions():
+                psym = p.symbol.upper()
+                psec = s_map.get(psym, "")
+                if psec == target_sector:
+                    same_sec_syms.add(psym)
+                    same_sec_val += float(p.qty * p.current_price)
+
+            max_sec_cnt = int(getattr(risk_cfg, "max_positions_per_sector", 2) or 2)
+            projected_sec_cnt = len(same_sec_syms | {symbol.upper()})
+            if not allow_pyramid_add and projected_sec_cnt > max_sec_cnt:
+                raise BrokerError(
+                    f"行业集中度拦截：{target_sector} 行业持仓数将达 {projected_sec_cnt} 只，超过单行业上限 {max_sec_cnt} 只"
+                )
+
+            max_sec_pct = float(getattr(risk_cfg, "max_sector_exposure_pct", 0.30) or 0.30)
+            projected_sec_pct = (same_sec_val + cost) / max(status.equity, 1.0)
+            if projected_sec_pct > max_sec_pct + 1e-6:
+                raise BrokerError(
+                    f"行业集中度拦截：{target_sector} 行业下单后占比将达 {projected_sec_pct:.1%}，超过单行业上限 {max_sec_pct:.0%}"
+                )
 
         acct = self.db.load_kv("paper_account") or {"cash": 100_000.0}
         if not self.use_alpaca and cost > float(acct.get("cash", 0.0)):

@@ -1020,6 +1020,93 @@ def test_volume_price_health_scoring():
     assert s_h["breakdown"]["volume_price_pts"] == vp_h["score"]
 
 
+def test_broker_sector_concentration_hard_gate(tmp_path):
+    db = StorageDB(db_path=tmp_path / "sector_gate.db")
+    broker = TradingBroker(db=db, initial_cash=100_000.0, use_alpaca=False)
+    risk_cfg = RiskExecutionConfig(
+        max_total_exposure_pct=0.90,
+        max_open_positions=6,
+        max_sector_exposure_pct=0.30,
+        max_positions_per_sector=2,
+        enforce_sector_cap=True,
+    )
+    sector_map = {
+        "AAPL": "Information Technology",
+        "MSFT": "Information Technology",
+        "NVDA": "Information Technology",
+        "AVGO": "Information Technology",
+        "JPM": "Financials",
+    }
+
+    # 1st tech stock: $18,000 (18%) -> allowed
+    broker.submit_entry_order(
+        "AAPL", "stock", 180, 100.0, 95.0, risk_cfg, sector="Information Technology", sector_map=sector_map
+    )
+    # 2nd tech stock pushing tech to 33% (>30%) -> blocked by sector weight cap
+    with pytest.raises(BrokerError, match="行业集中度拦截"):
+        broker.submit_entry_order(
+            "MSFT", "stock", 150, 100.0, 95.0, risk_cfg, sector="Information Technology", sector_map=sector_map
+        )
+    # 2nd tech stock at $10,000 (total tech 28% <= 30%, 2 stocks <= 2) -> allowed
+    broker.submit_entry_order(
+        "MSFT", "stock", 100, 100.0, 95.0, risk_cfg, sector="Information Technology", sector_map=sector_map
+    )
+    # 3rd tech stock even if tiny ($1,000) -> blocked by max_positions_per_sector=2
+    with pytest.raises(BrokerError, match="行业集中度拦截"):
+        broker.submit_entry_order(
+            "NVDA", "stock", 10, 100.0, 95.0, risk_cfg, sector="Information Technology", sector_map=sector_map
+        )
+    # Different sector (Financials) -> allowed
+    _, pos_jpm = broker.submit_entry_order(
+        "JPM", "stock", 100, 100.0, 95.0, risk_cfg, sector="Financials", sector_map=sector_map
+    )
+    assert pos_jpm.symbol == "JPM"
+
+
+def test_o1_conservative_initial_sizing_and_ssot_slot_caps():
+    import numpy as np
+    import pandas as pd
+    from app.core.monthly_trend_engine import evaluate_holdings_and_replacements, evaluate_obos_oversold_entry
+
+    idx = pd.date_range("2025-01-01", periods=80, freq="B")
+    # Build a sharp drop into deep oversold (obos_trend <= 20) followed by a bounce above MA10
+    prices = np.concatenate([
+        np.linspace(150.0, 160.0, 35),
+        np.linspace(158.0, 100.0, 42),
+        np.array([100.0, 100.0, 136.0]),
+    ])
+    df = pd.DataFrame(
+        {
+            "open": prices * 0.995,
+            "high": prices * 1.01,
+            "low": prices * 0.99,
+            "close": prices,
+            "volume": np.full(80, 3_000_000.0),
+        },
+        index=idx,
+    )
+    res = evaluate_obos_oversold_entry(
+        df, spy_ret_126=0.05, monthly_info={"grade": "A_M3", "label": "A级"}, o1_size_scale=0.60
+    )
+    assert res is not None
+    assert res["signal_group"] == "buy_obos_oversold"
+    assert res["size_scale"] == 0.6
+
+    slot_budget, _, _ = evaluate_holdings_and_replacements(
+        open_positions=[],
+        df_map={},
+        constituents={},
+        sector_risk={"sectors": {}},
+        spy_ret_20d=0.0,
+        candidates=[],
+        macro_regime="bull",
+        temp_ctx={"sentiment_temp": 50.0, "replacement_spread_threshold": 15.0},
+        slot_caps={"bull": 6, "neutral": 5, "bear": 4},
+    )
+    assert slot_budget["max_positions"] == 6
+
+
+
 
 
 

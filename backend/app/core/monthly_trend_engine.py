@@ -599,9 +599,11 @@ def evaluate_obos_oversold_entry(
     daily_df: pd.DataFrame,
     spy_ret_126: float,
     monthly_info: dict[str, Any],
+    o1_size_scale: float = 0.60,
 ) -> dict[str, Any] | None:
     """
     Track O1: OBOS 55d oversold rebound (obos_trend crosses above 20 and Close > MA10) under A_M3.
+    Uses conservative initial sizing (default 0.6x) for counter-trend bounce entries; scale up via pyramiding once above MA20.
     """
     if monthly_info.get("grade") != "A_M3" or daily_df is None or len(daily_df) < 60:
         return None
@@ -624,8 +626,8 @@ def evaluate_obos_oversold_entry(
         monthly_info=monthly_info,
         signal_group="buy_obos_oversold",
         entry_tier="obos_oversold_bounce",
-        tier_label="OBOS超卖黄金坑(O1)",
-        size_scale=1.0,
+        tier_label=f"OBOS超卖黄金坑(O1·{o1_size_scale:.1f}x首仓)",
+        size_scale=round(float(o1_size_scale), 2),
     )
 
 
@@ -1006,12 +1008,14 @@ def evaluate_holdings_and_replacements(
     candidates: list[dict[str, Any]],
     macro_regime: str,
     temp_ctx: dict[str, Any],
+    slot_caps: dict[str, int] | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]:
     """
     Evaluate open holdings health (0-100) and propose manual-confirm replacement pairs
     when position slots are constrained and a candidate has a significantly higher score.
     """
-    max_positions = 8 if macro_regime == "bull" else (6 if macro_regime == "neutral" else 4)
+    caps = slot_caps or {"bull": 6, "neutral": 5, "bear": 4}
+    max_positions = int(caps.get(macro_regime, 6 if macro_regime == "bull" else (5 if macro_regime == "neutral" else 4)))
     open_count = len(open_positions)
     remaining_slots = max(0, max_positions - open_count)
 
@@ -1156,6 +1160,8 @@ def compute_sector_risk_map(
     constituents: dict[str, dict[str, Any]],
     spy_ret_5d: float,
     open_positions: list[Any] | None = None,
+    max_sector_weight: float = 0.30,
+    max_positions_per_sector: int = 2,
 ) -> dict[str, Any]:
     """Aggregate 5d relative strength, MA20 breadth, and portfolio concentration by GICS sector."""
     buckets: dict[str, list[tuple[float, bool]]] = {}
@@ -1203,9 +1209,9 @@ def compute_sector_risk_map(
             sec_vals[psec] = sec_vals.get(psec, 0.0) + float(getattr(p, "qty", 0) * getattr(p, "current_price", 0))
         for sec, cnt in sec_counts.items():
             wt = sec_vals[sec] / total_val if total_val > 0 else 0.0
-            if cnt >= 2 or wt >= 0.35:
+            if cnt >= max_positions_per_sector or wt >= max_sector_weight:
                 concentrated_sectors.append(sec)
-                alerts.append(f"持仓行业集中: {sec} ({cnt}只 · 占比 {wt:.0%})")
+                alerts.append(f"持仓行业集中: {sec} ({cnt}只 · 占比 {wt:.0%} · 上限 {max_sector_weight:.0%})")
 
     return {
         "sectors": sectors,
@@ -1340,6 +1346,12 @@ async def scan_sp500_ndx100_monthly_trend(
     enforce_gating = bool(tracks_cfg.enforce_macro_track_gating) if tracks_cfg else True
     macro_macd_tf = str(getattr(tracks_cfg, "macro_macd_timeframe", "monthly") or "monthly")
     min_pat_score = float(getattr(tracks_cfg, "min_pattern_winrate_score", 0.0) or 0.0)
+    o1_size_scale = float(getattr(tracks_cfg, "o1_initial_size_scale", 0.60) or 0.60)
+    slot_caps = {
+        "bull": min(int(getattr(tracks_cfg, "slot_cap_bull", 6) or 6), cfg.risk_execution.max_open_positions),
+        "neutral": min(int(getattr(tracks_cfg, "slot_cap_neutral", 5) or 5), cfg.risk_execution.max_open_positions),
+        "bear": min(int(getattr(tracks_cfg, "slot_cap_bear", 4) or 4), cfg.risk_execution.max_open_positions),
+    }
     allowed_tracks = [t for t in user_tracks if t in macro["allowed_tracks"]] if enforce_gating else user_tracks
     m4_blocked_by_bear_market = bool((not macro["allow_m4"]) and allow_m4)
     effective_allow_m4 = bool(allow_m4 and macro["allow_m4"])
@@ -1420,7 +1432,14 @@ async def scan_sp500_ndx100_monthly_trend(
         raw_temp = None
     temp_ctx = summarize_thermometer_context(raw_temp)
     open_positions = broker.list_positions()
-    sector_risk = compute_sector_risk_map(df_map, constituents, spy_ret_5d, open_positions)
+    sector_risk = compute_sector_risk_map(
+        df_map,
+        constituents,
+        spy_ret_5d,
+        open_positions,
+        max_sector_weight=float(getattr(cfg.risk_execution, "max_sector_exposure_pct", 0.30) or 0.30),
+        max_positions_per_sector=int(getattr(cfg.risk_execution, "max_positions_per_sector", 2) or 2),
+    )
     effective_max_exposure_pct = resolve_dynamic_exposure_cap(
         macro_regime=macro_regime,
         market_risk_level=market_risk["level"],
@@ -1496,7 +1515,12 @@ async def scan_sp500_ndx100_monthly_trend(
         if cand is None and "B1" in allowed_tracks:
             cand = evaluate_bb_squeeze_breakout_entry(df, spy_ret_126=spy_ret_126, monthly_info=m_info)
         if cand is None and "O1" in allowed_tracks:
-            cand = evaluate_obos_oversold_entry(df, spy_ret_126=spy_ret_126, monthly_info=m_info)
+            cand = evaluate_obos_oversold_entry(
+                df,
+                spy_ret_126=spy_ret_126,
+                monthly_info=m_info,
+                o1_size_scale=o1_size_scale,
+            )
         if cand is not None:
             cand["symbol"] = sym
             cand["name"] = c_meta.get("name", sym)
@@ -1740,6 +1764,7 @@ async def scan_sp500_ndx100_monthly_trend(
         candidates=final_items,
         macro_regime=macro_regime,
         temp_ctx=temp_ctx,
+        slot_caps=slot_caps,
     )
 
     buy_delayed_pullback = sorted(
