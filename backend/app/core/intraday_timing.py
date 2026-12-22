@@ -172,6 +172,7 @@ def evaluate_position_lifecycle(
     extend_hold_active: bool = False,
     ma20: float | None = None,
     ma50: float | None = None,
+    enable_trend_breakeven: bool = False,
 ) -> dict:
     """
     Deterministic 3-stage Stop-Loss / Take-Profit & Risk Lifecycle Evaluator.
@@ -237,9 +238,9 @@ def evaluate_position_lifecycle(
                 )
             return {"position": updated, "actions": actions}
 
-    # Monthly MACD + MA20/50 Trend Style: +2.0R breakeven (no 50% scale-out), hold until MA20 < MA50 death cross
+    # Monthly MACD + MA20/50 Trend Style: optional +2.0R breakeven (default off in Champion v2), hold until MA20 < MA50 death cross
     if getattr(updated, "strategy_style", "swing_3stage") == "monthly_macd_trend":
-        if updated.stage == "initial" and updated.unrealized_r >= timing_cfg.trend_breakeven_trigger_r:
+        if enable_trend_breakeven and updated.stage == "initial" and updated.unrealized_r >= timing_cfg.trend_breakeven_trigger_r:
             be_stop = round(max(updated.current_stop_price, updated.avg_entry_price), 2)
             updated.stage = "breakeven"
             updated.current_stop_price = be_stop

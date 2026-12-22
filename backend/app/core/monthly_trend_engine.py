@@ -1846,20 +1846,38 @@ async def scan_sp500_ndx100_monthly_trend(
     cur_exp_pct = round(current_invested / max(risk_status.equity, 1.0), 4)
     deployable_usd = round(max(0.0, risk_status.equity * effective_max_exposure_pct - current_invested), 2)
     idle_cash_usd = round(max(0.0, risk_status.equity - current_invested), 2)
-    idle_target_sym = "SPY" if (idle_cash_mode == "spy_bull_only" and spy_above_ma200) else "SGOV"
+    t_avail = bool(temp_ctx.get("available"))
+    t_sent = float(temp_ctx.get("sentiment_temp", 50.0))
+    t_erp = float(temp_ctx.get("erp_temp", 50.0))
+    t_label = str(temp_ctx.get("temp_label") or "温度计中性")
+    t_overheated = t_avail and (t_sent >= 72.0 or t_erp >= 75.0)
+    t_fear = t_avail and t_sent < 35.0
+
+    if idle_cash_mode == "spy_bull_only" and spy_above_ma200:
+        if t_overheated:
+            idle_target_sym = "SPY/SGOV分批"
+            temp_note = f"美股双温度计偏热（{t_label}，情绪 {t_sent:.0f}°C / ERP {t_erp:.0f}°C），闲置资金建议 SPY 与 SGOV 分批/半仓停泊，避免高位追满（仅提醒，不自动下单）。"
+        elif t_fear:
+            idle_target_sym = "SPY"
+            temp_note = f"美股双温度计偏低（{t_label}，情绪 {t_sent:.0f}°C），大盘仍在 MA200 上方，闲置资金建议优先停泊 SPY 吃贝塔（仅提醒，不自动下单）。"
+        else:
+            idle_target_sym = "SPY"
+            temp_note = f"大盘高于 MA200 且温度计{t_label}（{t_sent:.0f}°C），闲置资金建议停泊 SPY 消除现金拖累（仅提醒，不自动下单）。"
+    else:
+        idle_target_sym = "SGOV"
+        temp_note = f"当前温度计{t_label}（{t_sent:.0f}°C），大盘未站稳 MA200 或处于防御模式，闲置现金建议停泊 SGOV 防御（仅提醒，不自动下单）。"
+
     if macro_regime == "bull" and market_risk["level"] == "low":
         idle_guidance = (
-            f"严格牛市且大盘低风险：总仓位上限放宽至 {effective_max_exposure_pct:.0%}（剩余个股可配额度 ${deployable_usd:,.0f}），"
-            f"未配置资金建议停泊 {idle_target_sym} 消除现金拖累。"
+            f"严格牛市且大盘低风险：总仓位上限放宽至 {effective_max_exposure_pct:.0%}（剩余个股可配额度 ${deployable_usd:,.0f}）。{temp_note}"
         )
     elif market_risk["level"] in ("elevated", "high"):
         idle_guidance = (
-            f"敏感风险预警({market_risk['level'].upper()})：动态仓位上限已自动收紧至 {effective_max_exposure_pct:.0%}，"
-            f"超额闲置现金 (${idle_cash_usd:,.0f}) 建议停泊 {idle_target_sym}。"
+            f"敏感风险预警({market_risk['level'].upper()})：动态仓位上限已收紧至 {effective_max_exposure_pct:.0%}，闲置现金 ${idle_cash_usd:,.0f}。{temp_note}"
         )
     else:
         idle_guidance = (
-            f"当前宏观({macro_regime})仓位上限 {effective_max_exposure_pct:.0%}，闲置现金 ${idle_cash_usd:,.0f} 建议停泊 {idle_target_sym}。"
+            f"当前宏观({macro_regime})仓位上限 {effective_max_exposure_pct:.0%}，闲置现金 ${idle_cash_usd:,.0f}。{temp_note}"
         )
     idle_cash_summary = {
         "equity": round(risk_status.equity, 2),
@@ -1870,6 +1888,9 @@ async def scan_sp500_ndx100_monthly_trend(
         "idle_cash_usd": idle_cash_usd,
         "idle_cash_mode": idle_cash_mode,
         "idle_target_symbol": idle_target_sym,
+        "thermometer_label": t_label,
+        "sentiment_temp": round(t_sent, 1),
+        "erp_temp": round(t_erp, 1),
         "guidance": idle_guidance,
     }
 

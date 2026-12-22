@@ -339,6 +339,9 @@ class QuantOrchestrator:
                         extend_hold_active=rule_eval.extend_hold_active,
                         ma20=snap_p.ma20,
                         ma50=ma50_val,
+                        enable_trend_breakeven=bool(
+                            getattr(cfg.champion_tracks, "enable_breakeven_stop", False)
+                        ),
                     )
                     updated_pos = lc["position"]
                     updated_pos.pullback_report = rule_eval.pullback_report

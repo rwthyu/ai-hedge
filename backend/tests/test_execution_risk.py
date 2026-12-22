@@ -563,8 +563,17 @@ def test_monthly_macd_trend_lifecycle_and_entry_grading():
     assert r1["position"].stage == "initial"
     assert r1["actions"] == []
 
-    # At +2.0R ($110), moves stop to breakeven ($100) without 50% scale-out
-    r2 = evaluate_position_lifecycle(r1["position"], current_price=110.0, daily_atr=2.5, metadata=meta, timing_cfg=timing, ma20=107.0, ma50=102.0)
+    # At +2.0R ($110), when legacy enable_trend_breakeven=True, moves stop to breakeven ($100) without 50% scale-out
+    r2 = evaluate_position_lifecycle(
+        r1["position"],
+        current_price=110.0,
+        daily_atr=2.5,
+        metadata=meta,
+        timing_cfg=timing,
+        ma20=107.0,
+        ma50=102.0,
+        enable_trend_breakeven=True,
+    )
     assert r2["position"].stage == "breakeven"
     assert r2["position"].current_stop_price == 100.0
     assert not any(a["action"] == "scale_out" for a in r2["actions"])
@@ -1164,6 +1173,85 @@ def test_champion_v2_config_stop_and_idle_routing():
         df, allow_m4=True, enable_b1_o1=True, stop_atr_mult=3.0, enable_breakeven_stop=False
     )
     assert isinstance(overlay, dict)
+
+
+def test_lifecycle_trend_position_skips_breakeven_when_disabled():
+    from app.core.intraday_timing import evaluate_position_lifecycle
+    from app.schemas.models import AssetMetadata, IntradayTimingConfig, PositionState
+
+    pos = PositionState(
+        symbol="NVDA",
+        asset_type="stock",
+        qty=100,
+        base_qty=100,
+        avg_entry_price=100.0,
+        current_price=125.0,
+        initial_stop_price=90.0,
+        current_stop_price=90.0,
+        one_r=10.0,
+        unrealized_pnl=2500.0,
+        unrealized_r=2.5,
+        highest_price_since_entry=125.0,
+        entry_date="2026-10-01",
+        stage="initial",
+        strategy_style="monthly_macd_trend",
+    )
+    meta = AssetMetadata(
+        symbol="NVDA",
+        asset_type="stock",
+        name="NVIDIA",
+        sector="Technology",
+        market_cap_usd=3e12,
+        avg_daily_volume_20d=40_000_000.0,
+        avg_dollar_volume_20d=4e9,
+        last_close=125.0,
+    )
+    timing_cfg = IntradayTimingConfig(trend_breakeven_trigger_r=2.0, trend_exit_on_ma20_cross_50=True)
+
+    # 1. Default Champion v2 (enable_trend_breakeven=False): +2.5R must NOT move stop to breakeven
+    res_no_be = evaluate_position_lifecycle(
+        pos=pos,
+        current_price=125.0,
+        daily_atr=3.0,
+        metadata=meta,
+        timing_cfg=timing_cfg,
+        ma20=120.0,
+        ma50=110.0,
+        enable_trend_breakeven=False,
+    )
+    assert res_no_be["actions"] == []
+    assert res_no_be["position"].current_stop_price == 90.0
+    assert res_no_be["position"].stage == "initial"
+
+    # 2. Death cross MA20 < MA50 still triggers close_all
+    res_dc = evaluate_position_lifecycle(
+        pos=pos,
+        current_price=125.0,
+        daily_atr=3.0,
+        metadata=meta,
+        timing_cfg=timing_cfg,
+        ma20=108.0,
+        ma50=110.0,
+        enable_trend_breakeven=False,
+    )
+    assert len(res_dc["actions"]) == 1
+    assert res_dc["actions"][0]["action"] == "close_all"
+
+    # 3. Legacy mode (enable_trend_breakeven=True): +2.5R moves stop up to entry price
+    res_be = evaluate_position_lifecycle(
+        pos=pos,
+        current_price=125.0,
+        daily_atr=3.0,
+        metadata=meta,
+        timing_cfg=timing_cfg,
+        ma20=120.0,
+        ma50=110.0,
+        enable_trend_breakeven=True,
+    )
+    assert len(res_be["actions"]) == 1
+    assert res_be["actions"][0]["action"] == "update_stop"
+    assert res_be["actions"][0]["stop_price"] == 100.0
+
 
 
 
