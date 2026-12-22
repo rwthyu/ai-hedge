@@ -617,6 +617,94 @@ def get_symbol_news(
     return payload
 
 
+def build_local_filtered_event_bundle(
+    symbol: str,
+    company_name: str = "",
+    mode: str = "auto",
+    max_news: int = 6,
+    max_forum: int = 4,
+    news_days: int = 14,
+    forum_days: int = 30,
+) -> list[dict]:
+    """
+    Locally pre-filter 14-day authoritative news (Yahoo/Bloomberg/Reuters/CNBC/WSJ)
+    and 30-day substantive Top-5 research forum posts (Seeking Alpha/Reddit/Investing/Motley Fool/Substack)
+    before passing compact, deduplicated evidence to the LLM.
+    """
+    if mode == "synthetic":
+        return []
+
+    now_ts = time.time()
+    news_cutoff = now_ts - max(1, news_days) * 86400.0
+    forum_cutoff = now_ts - max(1, forum_days) * 86400.0
+
+    bundle: list[dict] = []
+    seen_titles: set[str] = set()
+
+    def _add_item(it: dict, kind_label: str) -> None:
+        raw_title = str(it.get("original_title") or it.get("title") or "").strip()
+        raw_sum = str(it.get("original_summary") or it.get("summary") or "").strip()
+        if not raw_title or "暂无" in raw_title or "已自动过滤" in raw_sum or "已严格过滤" in raw_sum:
+            return
+        key = re.sub(r"\W+", "", raw_title.lower())[:48]
+        if not key or key in seen_titles:
+            return
+        seen_titles.add(key)
+        pts = float(it.get("published_ts") or 0.0)
+        days_ago = max(0, int((now_ts - pts) / 86400.0)) if pts > 0 else 0
+        pub = str(it.get("platform") or it.get("publisher") or kind_label).strip()
+        bundle.append(
+            {
+                "title": raw_title[:220],
+                "publisher": f"[{kind_label}·{days_ago}天前·{pub}]",
+                "published_at": str(it.get("published_at") or ""),
+                "summary": raw_sum[:220],
+                "sentiment_hint": str(it.get("sentiment_hint") or "neutral"),
+            }
+        )
+
+    try:
+        news_res = get_symbol_news(symbol, mode=mode, refresh=False, company_name=company_name)
+        added_news = 0
+        for it in news_res.get("items") or []:
+            pts = float(it.get("published_ts") or 0.0)
+            if pts > 0 and pts < news_cutoff:
+                continue
+            before = len(bundle)
+            _add_item(it, "新闻")
+            if len(bundle) > before:
+                added_news += 1
+            if added_news >= max_news:
+                break
+    except Exception:
+        pass
+
+    try:
+        forum_res = get_symbol_forum(
+            symbol,
+            mode=mode,
+            refresh=False,
+            sort="hot",
+            company_name=company_name,
+            max_age_days=forum_days,
+        )
+        added_forum = 0
+        for it in forum_res.get("items") or []:
+            pts = float(it.get("published_ts") or 0.0)
+            if pts > 0 and pts < forum_cutoff:
+                continue
+            before = len(bundle)
+            _add_item(it, "投研论坛")
+            if len(bundle) > before:
+                added_forum += 1
+            if added_forum >= max_forum:
+                break
+    except Exception:
+        pass
+
+    return bundle
+
+
 def get_symbol_forum(
     symbol: str,
     mode: str = "auto",
@@ -814,3 +902,91 @@ def get_symbol_forum(
     }
     _FEED_CACHE[cache_key] = (now_ts, payload)
     return payload
+
+
+def build_local_filtered_event_bundle(
+    symbol: str,
+    company_name: str = "",
+    mode: str = "auto",
+    max_news: int = 6,
+    max_forum: int = 4,
+    news_days: int = 14,
+    forum_days: int = 30,
+) -> list[dict]:
+    """
+    Locally pre-filter 14-day authoritative news (Yahoo/Bloomberg/Reuters/CNBC/WSJ)
+    and 30-day substantive Top-5 research forum posts (Seeking Alpha/Reddit/Investing/Motley Fool/Substack)
+    before passing compact, deduplicated evidence to the LLM.
+    """
+    if mode == "synthetic":
+        return []
+
+    now_ts = time.time()
+    news_cutoff = now_ts - max(1, news_days) * 86400.0
+    forum_cutoff = now_ts - max(1, forum_days) * 86400.0
+
+    bundle: list[dict] = []
+    seen_titles: set[str] = set()
+
+    def _add_item(it: dict, kind_label: str) -> None:
+        raw_title = str(it.get("original_title") or it.get("title") or "").strip()
+        raw_sum = str(it.get("original_summary") or it.get("summary") or "").strip()
+        if not raw_title or "暂无" in raw_title or "已自动过滤" in raw_sum or "已严格过滤" in raw_sum:
+            return
+        key = re.sub(r"\W+", "", raw_title.lower())[:48]
+        if not key or key in seen_titles:
+            return
+        seen_titles.add(key)
+        pts = float(it.get("published_ts") or 0.0)
+        days_ago = max(0, int((now_ts - pts) / 86400.0)) if pts > 0 else 0
+        pub = str(it.get("platform") or it.get("publisher") or kind_label).strip()
+        bundle.append(
+            {
+                "title": raw_title[:220],
+                "publisher": f"[{kind_label}·{days_ago}天前·{pub}]",
+                "published_at": str(it.get("published_at") or ""),
+                "summary": raw_sum[:220],
+                "sentiment_hint": str(it.get("sentiment_hint") or "neutral"),
+            }
+        )
+
+    try:
+        news_res = get_symbol_news(symbol, mode=mode, refresh=False, company_name=company_name)
+        added_news = 0
+        for it in news_res.get("items") or []:
+            pts = float(it.get("published_ts") or 0.0)
+            if pts > 0 and pts < news_cutoff:
+                continue
+            before = len(bundle)
+            _add_item(it, "新闻")
+            if len(bundle) > before:
+                added_news += 1
+            if added_news >= max_news:
+                break
+    except Exception:
+        pass
+
+    try:
+        forum_res = get_symbol_forum(
+            symbol,
+            mode=mode,
+            refresh=False,
+            sort="hot",
+            company_name=company_name,
+            max_age_days=forum_days,
+        )
+        added_forum = 0
+        for it in forum_res.get("items") or []:
+            pts = float(it.get("published_ts") or 0.0)
+            if pts > 0 and pts < forum_cutoff:
+                continue
+            before = len(bundle)
+            _add_item(it, "投研论坛")
+            if len(bundle) > before:
+                added_forum += 1
+            if added_forum >= max_forum:
+                break
+    except Exception:
+        pass
+
+    return bundle

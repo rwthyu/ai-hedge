@@ -109,10 +109,10 @@ indicator_filters:
   min_volume_ratio: 0.8
 agent_council:
   weights:
-    trend_momentum: 0.3
-    value_fundamental: 0.25
-    event_catalyst: 0.25
-    risk_contrarian: 0.2
+    trend_momentum: 0.15
+    value_fundamental: 0.35
+    event_catalyst: 0.2
+    risk_contrarian: 0.3
   min_composite_score: 1.5
   min_bullish_agents: 2
   risk_veto_threshold: -3.5

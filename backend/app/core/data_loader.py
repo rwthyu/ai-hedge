@@ -761,16 +761,35 @@ class MarketDataLoader:
                             return [NewsEvent.model_validate(x) for x in raw_list]
                     except Exception:
                         pass
-            live_news = self._fetch_yfinance_news(symbol)
-            if live_news:
+            yf_news = self._fetch_yfinance_news(symbol)
+            bundle_items: list[NewsEvent] = []
+            try:
+                from app.core.intel_feed import build_local_filtered_event_bundle
+
+                raw_bundle = build_local_filtered_event_bundle(symbol, mode=self.mode)
+                bundle_items = [NewsEvent.model_validate(x) for x in raw_bundle]
+            except Exception:
+                bundle_items = []
+
+            merged: list[NewsEvent] = []
+            seen_t: set[str] = set()
+            for item in [*bundle_items, *yf_news]:
+                t_key = item.title.strip().lower()[:60]
+                if t_key and t_key not in seen_t:
+                    seen_t.add(t_key)
+                    merged.append(item)
+                if len(merged) >= 10:
+                    break
+
+            if merged:
                 try:
                     news_cache_file.write_text(
-                        json.dumps([n.model_dump() for n in live_news], ensure_ascii=False),
+                        json.dumps([n.model_dump() for n in merged], ensure_ascii=False),
                         encoding="utf-8",
                     )
                 except Exception:
                     pass
-                return live_news
+                return merged
 
         now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
         if asset_type == "etf":
@@ -874,12 +893,19 @@ class MarketDataLoader:
                 if (detected_type != "etf" and shares_out and float(shares_out) > 0 and vol_float > 0)
                 else None
             )
+            mcap_raw = None if detected_type == "etf" else info.get("marketCap")
+            fcf_val = info.get("freeCashflow") if detected_type == "stock" else None
+            fcf_yield = (
+                round(float(fcf_val) / float(mcap_raw), 4)
+                if (fcf_val is not None and mcap_raw is not None and float(mcap_raw) > 0)
+                else None
+            )
             return AssetMetadata(
                 symbol=symbol,
                 asset_type=detected_type,
                 name=info.get("shortName", symbol),
                 sector=info.get("sector") or info.get("category") or "",
-                market_cap_usd=None if detected_type == "etf" else info.get("marketCap"),
+                market_cap_usd=mcap_raw,
                 aum_usd=info.get("totalAssets") if detected_type == "etf" else None,
                 expense_ratio=info.get("annualReportExpenseRatio") if detected_type == "etf" else None,
                 pe_ratio=info.get("trailingPE"),
@@ -889,6 +915,16 @@ class MarketDataLoader:
                 dividend_yield=dividend_yield,
                 revenue_growth=None if detected_type == "etf" else info.get("revenueGrowth"),
                 roe=None if detected_type == "etf" else info.get("returnOnEquity"),
+                gross_margins=None if detected_type == "etf" else info.get("grossMargins"),
+                operating_margins=None if detected_type == "etf" else info.get("operatingMargins"),
+                profit_margins=None if detected_type == "etf" else info.get("profitMargins"),
+                earnings_growth=None if detected_type == "etf" else info.get("earningsGrowth"),
+                free_cashflow=None if detected_type == "etf" else fcf_val,
+                fcf_yield=fcf_yield,
+                debt_to_equity=None if detected_type == "etf" else info.get("debtToEquity"),
+                current_ratio=None if detected_type == "etf" else info.get("currentRatio"),
+                target_mean_price=None if detected_type == "etf" else info.get("targetMeanPrice"),
+                recommendation_mean=None if detected_type == "etf" else info.get("recommendationMean"),
                 avg_daily_volume_20d=avg_vol,
                 avg_dollar_volume_20d=avg_dollar_vol,
                 last_close=last_close,

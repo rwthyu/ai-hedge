@@ -125,28 +125,131 @@ def _fallback_value_fundamental(state: TickerAnalysisState) -> AgentVerdict:
             signals.append(f"日均成交额 ${m.avg_dollar_volume_20d/1e6:.0f}M，滑点极低")
         reasoning = f"ETF 资产类型自动切换为规模/费率/流动性与板块结构评估视角（{m.sector}）。"
     else:
+        # 1. Quality & Cash Flow (Gross/Operating Margin, ROE, FCF Yield)
+        if m.gross_margins is not None:
+            if m.gross_margins >= 0.55:
+                score += 0.9
+                signals.append(f"高毛利护城河 ({m.gross_margins:.0%})")
+            elif m.gross_margins < 0.20:
+                score -= 0.6
+                risks.append(f"毛利率偏低 ({m.gross_margins:.0%})")
+
+        if m.operating_margins is not None:
+            if m.operating_margins >= 0.22:
+                score += 0.8
+                signals.append(f"强营业利润率 ({m.operating_margins:.0%})")
+            elif m.operating_margins < 0.0:
+                score -= 1.0
+                risks.append(f"营业利润率转负 ({m.operating_margins:.1%})")
+
+        fcf_y = m.fcf_yield
+        if fcf_y is None and m.free_cashflow is not None and (m.market_cap_usd or 0) > 0:
+            fcf_y = float(m.free_cashflow) / float(m.market_cap_usd)
+        if fcf_y is not None:
+            if fcf_y >= 0.03:
+                score += 1.0
+                signals.append(f"自由现金流充沛 (FCF Yield {fcf_y:.1%})")
+            elif fcf_y < 0.0:
+                score -= 1.2
+                risks.append(f"自由现金流为负 (FCF Yield {fcf_y:.1%})，谨防纸面利润")
+        elif m.free_cashflow is not None and m.free_cashflow < 0:
+            score -= 1.0
+            risks.append("自由现金流为负，现金造血偏弱")
+
+        if m.roe is not None:
+            if m.roe >= 0.20:
+                score += 0.7
+                signals.append(f"高盈利质量 ROE {m.roe:.0%}")
+            elif m.roe < 0.0:
+                score -= 0.8
+                risks.append(f"ROE 为负 ({m.roe:.1%})")
+
+        # 2. Growth & Forward EPS Expansion
+        rev_g = m.revenue_growth
+        earn_g = m.earnings_growth
+        if rev_g is not None:
+            if rev_g >= 0.25:
+                score += 1.2
+                signals.append(f"营收高增 +{rev_g:.1%}")
+            elif rev_g >= 0.12:
+                score += 0.7
+                signals.append(f"营收稳健增长 +{rev_g:.1%}")
+            elif rev_g < 0.0:
+                score -= 1.2
+                risks.append(f"营收负增长 ({rev_g:.1%})")
+
+        if earn_g is not None:
+            if earn_g >= 0.25:
+                score += 0.8
+                signals.append(f"盈利加速 +{earn_g:.1%}")
+            elif earn_g < -0.10:
+                score -= 0.9
+                risks.append(f"盈利下滑 ({earn_g:.1%})")
+
         fpe = m.forward_pe or m.pe_ratio
-        if fpe is not None:
-            if 0 < fpe <= 22:
-                score += 1.6
-                signals.append(f"前瞻市盈率 {fpe:.1f}x 估值具备安全边际")
-            elif fpe <= 35:
+        if m.pe_ratio is not None and m.forward_pe is not None and m.pe_ratio > 0 and m.forward_pe > 0:
+            eps_exp = (m.pe_ratio / m.forward_pe) - 1.0
+            if eps_exp >= 0.15:
                 score += 0.6
-                signals.append(f"前瞻市盈率 {fpe:.1f}x 处于合理成长区间")
-            elif fpe > 55:
-                score -= 1.4
-                risks.append(f"估值偏高 (Forward PE {fpe:.1f}x)，回撤弹性大")
-        if m.revenue_growth is not None:
-            if m.revenue_growth >= 0.15:
-                score += 1.3
-                signals.append(f"营收增速 +{m.revenue_growth:.1%} 表现强劲")
-            elif m.revenue_growth < 0.0:
-                score -= 1.3
-                risks.append(f"营收负增长 ({m.revenue_growth:.1%})")
-        if m.roe is not None and m.roe >= 0.20:
-            score += 0.8
-            signals.append(f"高盈利质量 ROE {m.roe:.0%}")
-        reasoning = f"基于确定性基本面快照(市值 ${(m.market_cap_usd or 0)/1e9:.1f}B, Forward PE={fpe})评估估值与成长匹配度。"
+                signals.append(f"未来12月一致预期盈利扩张 +{eps_exp:.0%}")
+
+        # 3. GARP / PEG Valuation Match (exempt high-growth leaders from naive PE cap)
+        best_g = max([g for g in (rev_g, earn_g) if g is not None], default=None)
+        if fpe is not None and fpe > 0:
+            g_pct = (best_g * 100.0) if best_g is not None else None
+            if g_pct is not None and g_pct >= 25.0:
+                peg = fpe / g_pct
+                if peg <= 1.5:
+                    score += 1.0
+                    signals.append(f"高成长GARP匹配 (Forward PE {fpe:.1f}x, PEG {peg:.2f})")
+                elif peg <= 2.5:
+                    score += 0.3
+                else:
+                    score -= 0.6
+                    risks.append(f"PEG 偏高 ({peg:.2f})，高估值透支成长")
+            else:
+                if fpe <= 20:
+                    score += 1.2
+                    signals.append(f"前瞻市盈率 {fpe:.1f}x 估值具备安全边际")
+                elif fpe <= 32:
+                    score += 0.5
+                    signals.append(f"前瞻市盈率 {fpe:.1f}x 处于合理区间")
+                elif fpe > 45 and (g_pct is None or g_pct < 12.0):
+                    score -= 1.6
+                    risks.append(f"低增速高估值泡沫 (Forward PE {fpe:.1f}x)，回撤风险大")
+                elif fpe > 55:
+                    score -= 1.0
+                    risks.append(f"估值偏高 (Forward PE {fpe:.1f}x)")
+
+        # 4. Balance Sheet Safety (exempt Financial Services / Utilities)
+        sec_low = (m.sector or "").lower()
+        is_fin_or_util = any(k in sec_low for k in ("financial", "bank", "insurance", "utilit", "real estate", "reit"))
+        if not is_fin_or_util:
+            if m.debt_to_equity is not None and m.current_ratio is not None:
+                if m.debt_to_equity > 200 and m.current_ratio < 1.0:
+                    score -= 1.2
+                    risks.append(f"资产负债表偏脆 (负债率 {m.debt_to_equity:.0f}%, 流动比 {m.current_ratio:.2f})")
+                elif m.debt_to_equity <= 80 and m.current_ratio >= 1.5:
+                    score += 0.5
+                    signals.append(f"资产负债表稳健 (流动比 {m.current_ratio:.2f})")
+            elif m.current_ratio is not None and m.current_ratio < 0.9:
+                score -= 0.7
+                risks.append(f"短期流动比率偏低 ({m.current_ratio:.2f})")
+
+        # 5. Street Consensus Target Upside (modest tie-breaker)
+        if m.target_mean_price is not None and m.last_close > 0:
+            upside = (m.target_mean_price / m.last_close) - 1.0
+            if upside >= 0.15:
+                score += 0.4
+                signals.append(f"华尔街一致目标价空间 +{upside:.0%}")
+            elif upside <= -0.10:
+                score -= 0.5
+                risks.append(f"现价高于华尔街一致目标价 {abs(upside):.0%}")
+
+        reasoning = (
+            f"基于5维基本面(市值 ${(m.market_cap_usd or 0)/1e9:.1f}B, Forward PE={fpe}, "
+            f"毛利={m.gross_margins}, FCF率={fcf_y}, 营收增={rev_g})评估质量、成长匹配与偿债安全。"
+        )
 
     final = _clamp_score(score)
     return AgentVerdict(
@@ -287,25 +390,51 @@ def _build_agent_prompt(role: AgentRole, state: TickerAnalysisState) -> tuple[st
         else:
             sys_p = (
                 "You are an independent Value & Fundamental Equity Analyst. "
-                "Evaluate valuation multiples, revenue growth, ROE, and margin of safety."
+                "Evaluate profitability & FCF quality (gross/operating margins, FCF yield, ROE), "
+                "revenue & earnings growth, GARP/PEG valuation match, balance sheet safety (debt/equity, current ratio), and margin of safety."
             )
         payload = {"symbol": state.symbol, "metadata": state.metadata.model_dump()}
     elif role == "event_catalyst":
         sys_p = (
-            "You are an independent Event & Catalyst Analyst. "
-            "Evaluate recent news flow, sentiment shifts, and earnings timing risks."
+            "You are an independent Event & Catalyst Analyst for US equities/ETFs.\n"
+            "Evaluate ONLY the provided pre-filtered 14-day authoritative news and 30-day research forum posts, "
+            "together with recent price extension (dist_to_ma20_pct, rsi14, rs_vs_benchmark_20d) and earnings timing.\n"
+            "Apply this strict 4-Tier Catalyst Rubric:\n"
+            "- Tier 1 (+-3.0 to +-5.0): Earnings Beat & Raise / Miss & Cut, major M&A or landmark contract, FDA approval/failure, SEC probe/accounting fraud, sudden CEO exit.\n"
+            "- Tier 2 (+-1.5 to +-2.5): Multiple top-tier analyst upgrades/downgrades, flagship product launch, large buyback, major sector policy shift.\n"
+            "- Tier 3 (+-0.3 to +-1.0): Routine single-outlet commentary or minor product/industry updates.\n"
+            "- Tier 0 (0.0): Pure price-recap noise ('stock rose 2% today'), vague opinion without new facts -> MUST score 0.0.\n"
+            "Price-in Rule: If dist_to_ma20_pct > 0.08 or rsi14 > 74, discount positive catalysts by 30-50% (sell-the-news risk).\n"
+            "Cite exact headline keywords from the input in reasoning/key_signals. Never invent facts not in the input."
         )
         payload = {
             "symbol": state.symbol,
             "asset_type": state.metadata.asset_type,
             "days_to_earnings": state.metadata.days_to_earnings,
-            "news": [n.model_dump() for n in state.news],
+            "earnings_blackout_days": state.config.earnings_blackout_days,
+            "price_context": {
+                "dist_to_ma20_pct": state.technical.dist_to_ma20_pct,
+                "rsi14": state.technical.rsi14,
+                "rs_vs_benchmark_20d": state.technical.rs_vs_benchmark_20d,
+            },
+            "pre_filtered_news_and_forum": [
+                {
+                    "title": n.title,
+                    "source": n.publisher,
+                    "published_at": n.published_at,
+                    "summary": n.summary,
+                    "hint": n.sentiment_hint,
+                }
+                for n in state.news
+            ],
         }
     else:
         sys_p = (
-            "You are an independent Chief Risk Officer & Contrarian Analyst. "
-            "Actively look for reasons a long swing trade could fail: earnings blackout, high ATR volatility, "
-            "extended distance from MA20, or deep historical drawdown. Set veto=true ONLY for severe risk."
+            "You are an independent Chief Risk Officer & Contrarian Analyst.\n"
+            "Evaluate quantitative tail risk (earnings blackout, ATR volatility, distance from MA20, historical drawdown) "
+            "AND scan pre_filtered_news_and_forum for textual black swans (accounting fraud, SEC/DOJ investigation, delisting risk, "
+            "clinical trial failure, sudden CEO/CFO resignation, major customer cancellation).\n"
+            "Set veto=true ONLY for severe risk (earnings blackout or confirmed black-swan headline). Never invent facts."
         )
         payload = {
             "symbol": state.symbol,
@@ -316,6 +445,10 @@ def _build_agent_prompt(role: AgentRole, state: TickerAnalysisState) -> tuple[st
             "dist_to_ma20_pct": state.technical.dist_to_ma20_pct,
             "rsi14": state.technical.rsi14,
             "pattern_stats": {k: v.model_dump() for k, v in state.pattern.horizon_stats.items()},
+            "pre_filtered_news_and_forum": [
+                {"title": n.title, "source": n.publisher, "summary": n.summary}
+                for n in state.news[:8]
+            ],
         }
 
     user_p = f"Facts (deterministic Python calculations):\n{json.dumps(payload, ensure_ascii=False)}\n\n{schema_hint}"
@@ -343,23 +476,52 @@ class AgentCouncil:
         timeout_sec: float = 20.0,
         db: Any | None = None,
         enable_daily_cache: bool = True,
+        llm_roles: set[str] | None = None,
     ) -> None:
         self.llm_caller = llm_caller
         self.timeout_sec = timeout_sec
         self.db = db
         self.enable_daily_cache = enable_daily_cache
-        self.api_key = os.getenv("LLM_API_KEY", "").strip()
-        self.base_url = os.getenv("LLM_BASE_URL", "https://api.openai.com/v1").rstrip("/")
-        self.model = os.getenv("LLM_MODEL", "gpt-4o-mini").strip()
 
-    @staticmethod
-    def _daily_cache_key(state: TickerAnalysisState) -> str:
+        llm_key = os.getenv("LLM_API_KEY", "").strip()
+        gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
+        if llm_key:
+            self.api_key = llm_key
+            self.base_url = os.getenv("LLM_BASE_URL", "https://api.openai.com/v1").rstrip("/")
+            self.model = os.getenv("LLM_MODEL", "gpt-4o-mini").strip()
+        elif gemini_key:
+            self.api_key = gemini_key
+            env_url = os.getenv("LLM_BASE_URL", "").strip().rstrip("/")
+            env_model = os.getenv("LLM_MODEL", "").strip()
+            self.base_url = (
+                os.getenv("GEMINI_BASE_URL", "").strip().rstrip("/")
+                or (env_url if (env_url and "api.openai.com" not in env_url) else "https://generativelanguage.googleapis.com/v1beta/openai")
+            )
+            self.model = (
+                os.getenv("GEMINI_MODEL", "").strip()
+                or (env_model if (env_model and not env_model.startswith("gpt-")) else "gemini-3.5-flash-lite")
+            )
+        else:
+            self.api_key = ""
+            self.base_url = os.getenv("LLM_BASE_URL", "https://api.openai.com/v1").rstrip("/")
+            self.model = os.getenv("LLM_MODEL", "gpt-4o-mini").strip()
+
+        if llm_roles is not None:
+            self.llm_roles = set(llm_roles)
+        elif llm_caller is not None:
+            self.llm_roles = {"trend_momentum", "value_fundamental", "event_catalyst", "risk_contrarian"}
+        else:
+            raw_roles = os.getenv("LLM_ROLES", "event_catalyst,risk_contrarian").strip()
+            self.llm_roles = {r.strip() for r in raw_roles.split(",") if r.strip()}
+
+    def _daily_cache_key(self, state: TickerAnalysisState) -> str:
         today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
         w = state.config.weights
+        llm_tag = f"llm:{'+'.join(sorted(self.llm_roles))}" if self._has_live_llm() else "fallback"
         cfg_fp = (
             f"{w.trend_momentum:.2f}_{w.value_fundamental:.2f}_{w.event_catalyst:.2f}_{w.risk_contrarian:.2f}_"
             f"{state.config.min_composite_score:.2f}_{state.config.risk_veto_threshold:.2f}_"
-            f"{state.config.earnings_blackout_days}_{state.metadata.days_to_earnings}"
+            f"{state.config.earnings_blackout_days}_{state.metadata.days_to_earnings}_{llm_tag}"
         )
         return f"{today}:{state.symbol.upper()}:{cfg_fp}"
 
@@ -388,8 +550,32 @@ class AgentCouncil:
             data = resp.json()
             return str(data["choices"][0]["message"]["content"])
 
+    @staticmethod
+    def _parse_json_response(raw: str) -> dict[str, Any]:
+        txt = (raw or "").strip()
+        if txt.startswith("```"):
+            lines = txt.splitlines()
+            if lines and lines[0].startswith("```"):
+                lines = lines[1:]
+            if lines and lines[-1].strip().startswith("```"):
+                lines = lines[:-1]
+            txt = "\n".join(lines).strip()
+        return json.loads(txt)
+
     async def _run_single_agent(self, role: AgentRole, state: TickerAnalysisState) -> AgentVerdict:
-        if not self._has_live_llm():
+        if role not in self.llm_roles or not self._has_live_llm():
+            return FALLBACK_HANDLERS[role](state)
+
+        # Token saver: if there are no pre-filtered news/forum items and no imminent earnings, skip live API call
+        if (
+            self.llm_caller is None
+            and role == "event_catalyst"
+            and len(state.news) == 0
+            and (
+                state.metadata.days_to_earnings is None
+                or state.metadata.days_to_earnings > state.config.earnings_blackout_days
+            )
+        ):
             return FALLBACK_HANDLERS[role](state)
 
         sys_p, user_p = _build_agent_prompt(role, state)
@@ -399,12 +585,23 @@ class AgentCouncil:
                     self._call_openai_compat(sys_p, user_p),
                     timeout=self.timeout_sec,
                 )
-                parsed = json.loads(raw)
+                parsed = self._parse_json_response(raw)
                 parsed["agent_name"] = role
+                parsed["score"] = _clamp_score(parsed.get("score", 0.0))
                 if role != "risk_contrarian":
                     parsed["veto"] = False
                 parsed["fallback_used"] = False
-                return AgentVerdict.model_validate(parsed)
+                verdict = AgentVerdict.model_validate(parsed)
+
+                # Hard Python safety floor for risk_contrarian: LLM can only tighten or add black-swan veto, never weaken
+                if role == "risk_contrarian":
+                    py_floor = _fallback_risk_contrarian(state)
+                    verdict.score = min(verdict.score, py_floor.score)
+                    verdict.stance = _stance_from_score(verdict.score)
+                    if py_floor.veto and not verdict.veto:
+                        verdict.veto = True
+                        verdict.key_risks = list(dict.fromkeys([*py_floor.key_risks, *verdict.key_risks]))
+                return verdict
             except Exception:
                 continue
 

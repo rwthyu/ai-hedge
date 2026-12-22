@@ -177,7 +177,11 @@ export const api = {
   getLatestBacktest: () => req<{ backtest: any }>('/api/runs/backtest/latest'),
   getSimilarity: (symbol: string) => req<any>(`/api/similarity/${symbol}`),
   getLatestAgents: () => req<{ run_id: string | null; council: CouncilDecision[] }>('/api/agents/latest'),
-  evaluateStockAgents: (symbol: string) =>
+  getCachedAgentScore: (symbol: string) =>
+    req<{ cached: boolean; source?: string | null; decision: CouncilDecision | null }>(
+      `/api/agents/cached/${encodeURIComponent(symbol)}`,
+    ),
+  evaluateStockAgents: (symbol: string, forceRefresh = false) =>
     req<{
       decision: CouncilDecision;
       metadata: any;
@@ -185,7 +189,7 @@ export const api = {
       liquidity: any;
       pattern_win_rate_10d: number;
       pattern_passed: boolean;
-    }>(`/api/agents/evaluate/${encodeURIComponent(symbol)}`, { method: 'POST' }),
+    }>(`/api/agents/evaluate/${encodeURIComponent(symbol)}?force_refresh=${forceRefresh}`, { method: 'POST' }),
   getPlugins: () => req<{ plugins: any[] }>('/api/rules/plugins'),
   evaluatePullback: (symbol: string) =>
     req<any>(`/api/rules/evaluate-pullback/${symbol}`, { method: 'POST' }),

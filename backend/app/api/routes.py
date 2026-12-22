@@ -116,8 +116,36 @@ def get_latest_agents(request: Request):
     return {"run_id": run["run_id"], "council": run["council"]}
 
 
+@router.get("/agents/cached/{symbol}")
+def get_cached_agent_score(symbol: str, request: Request):
+    """Zero-cost lookup for today's cached 4-school CouncilDecision (daily KV cache -> latest scan run)."""
+    sym = symbol.strip().upper()
+    if not sym:
+        raise HTTPException(status_code=400, detail="股票代码不能为空")
+
+    cache_store = request.app.state.db.load_kv("agent_daily_cache") or {}
+    today_prefix = f"{datetime.now(timezone.utc).strftime('%Y-%m-%d')}:{sym}:"
+    matching = [
+        (k, v)
+        for k, v in cache_store.items()
+        if isinstance(k, str) and k.startswith(today_prefix) and isinstance(v, dict)
+    ]
+    if matching:
+        llm_matches = [item for item in matching if "llm:" in item[0]]
+        chosen = llm_matches[-1][1] if llm_matches else matching[-1][1]
+        return {"cached": True, "source": "daily_cache", "decision": chosen}
+
+    latest_run = request.app.state.db.get_latest_scan_run()
+    if latest_run:
+        for item in latest_run.get("council") or []:
+            if isinstance(item, dict) and str(item.get("symbol", "")).upper() == sym:
+                return {"cached": True, "source": "latest_scan", "decision": item}
+
+    return {"cached": False, "source": None, "decision": None}
+
+
 @router.post("/agents/evaluate/{symbol}")
-async def evaluate_single_stock_agents(symbol: str, request: Request):
+async def evaluate_single_stock_agents(symbol: str, request: Request, force_refresh: bool = False):
     """On-demand 4-School Independent Agent Council evaluation for any US stock or ETF."""
     sym = symbol.strip().upper()
     if not sym:
@@ -157,7 +185,7 @@ async def evaluate_single_stock_agents(symbol: str, request: Request):
         news=news,
         config=cfg.agent_council,
     )
-    decision = await council.evaluate_ticker(state)
+    decision = await council.evaluate_ticker(state, force_refresh=force_refresh)
     primary_stats = pm.horizon_stats.get(pm.primary_horizon)
 
     return {

@@ -63,10 +63,10 @@ class IndicatorFiltersConfig(BaseModel):
 
 
 class AgentWeightsConfig(BaseModel):
-    trend_momentum: float = Field(0.30, ge=0.0, le=1.0)
-    value_fundamental: float = Field(0.25, ge=0.0, le=1.0)
-    event_catalyst: float = Field(0.25, ge=0.0, le=1.0)
-    risk_contrarian: float = Field(0.20, ge=0.0, le=1.0)
+    trend_momentum: float = Field(0.15, ge=0.0, le=1.0)
+    value_fundamental: float = Field(0.35, ge=0.0, le=1.0)
+    event_catalyst: float = Field(0.20, ge=0.0, le=1.0)
+    risk_contrarian: float = Field(0.30, ge=0.0, le=1.0)
 
     @model_validator(mode="after")
     def validate_weight_sum(self) -> "AgentWeightsConfig":
@@ -249,6 +249,16 @@ class AssetMetadata(BaseModel):
     dividend_yield: float | None = None
     revenue_growth: float | None = None
     roe: float | None = None
+    gross_margins: float | None = None
+    operating_margins: float | None = None
+    profit_margins: float | None = None
+    earnings_growth: float | None = None
+    free_cashflow: float | None = None
+    fcf_yield: float | None = None
+    debt_to_equity: float | None = None
+    current_ratio: float | None = None
+    target_mean_price: float | None = None
+    recommendation_mean: float | None = None
     next_earnings_date: str | None = None
     days_to_earnings: int | None = None
     avg_daily_volume_20d: float = 0.0

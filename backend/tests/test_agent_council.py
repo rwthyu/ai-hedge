@@ -136,3 +136,112 @@ async def test_agent_council_same_day_cache_idempotency(tmp_path):
     await council.evaluate_ticker(state, force_refresh=True)
     assert call_count == 8
 
+
+@pytest.mark.asyncio
+async def test_deep_five_dimension_value_fundamental_garp_and_balance_sheet():
+    from app.schemas.models import AgentWeightsConfig
+
+    w = AgentWeightsConfig()
+    assert w.value_fundamental == 0.35
+    assert w.risk_contrarian == 0.30
+    assert w.event_catalyst == 0.20
+    assert w.trend_momentum == 0.15
+
+    df = generate_synthetic_daily_ohlcv("NVDA", bars=400)
+    snap = build_technical_snapshot("NVDA", df, IndicatorFiltersConfig())
+    pm = find_similar_patterns("NVDA", df, PatternMatchingConfig(use_dtw_rerank=False))
+    council = AgentCouncil()
+
+    # 1. High-growth GARP leader (Forward PE 58 should NOT be penalized when rev/earnings growth >= 35%)
+    garp_meta = AssetMetadata(
+        symbol="APP",
+        asset_type="stock",
+        sector="Technology",
+        market_cap_usd=100_000_000_000,
+        pe_ratio=72.0,
+        forward_pe=58.0,
+        revenue_growth=0.40,
+        earnings_growth=0.45,
+        roe=0.35,
+        gross_margins=0.72,
+        operating_margins=0.34,
+        fcf_yield=0.035,
+        debt_to_equity=50.0,
+        current_ratio=2.1,
+        target_mean_price=snap.close * 1.20,
+        avg_dollar_volume_20d=2_000_000_000,
+        avg_daily_volume_20d=10_000_000,
+        last_close=snap.close,
+    )
+    dec_garp = await council.evaluate_ticker(
+        TickerAnalysisState("APP", garp_meta, snap, pm, [], AgentCouncilConfig())
+    )
+    val_garp = next(v for v in dec_garp.verdicts if v.agent_name == "value_fundamental")
+    assert val_garp.score >= 2.5
+
+    # 2. Low-growth negative-FCF leveraged bubble -> strongly negative
+    bubble_meta = AssetMetadata(
+        symbol="TRAP",
+        asset_type="stock",
+        sector="Consumer Cyclical",
+        market_cap_usd=10_000_000_000,
+        forward_pe=50.0,
+        revenue_growth=-0.05,
+        earnings_growth=-0.15,
+        roe=-0.05,
+        gross_margins=0.18,
+        operating_margins=-0.02,
+        fcf_yield=-0.03,
+        debt_to_equity=280.0,
+        current_ratio=0.8,
+        avg_dollar_volume_20d=200_000_000,
+        avg_daily_volume_20d=5_000_000,
+        last_close=snap.close,
+    )
+    dec_bubble = await council.evaluate_ticker(
+        TickerAnalysisState("TRAP", bubble_meta, snap, pm, [], AgentCouncilConfig())
+    )
+    val_bubble = next(v for v in dec_bubble.verdicts if v.agent_name == "value_fundamental")
+    assert val_bubble.score <= -2.5
+
+
+@pytest.mark.asyncio
+async def test_hybrid_gemini_role_routing_and_risk_hard_floor():
+    called_prompts: list[str] = []
+
+    async def hybrid_llm(sys_p: str, user_p: str) -> str:
+        called_prompts.append(sys_p)
+        if "Event & Catalyst" in sys_p:
+            return '```json\n{"agent_name":"event_catalyst","score":3.2,"stance":"bullish","confidence":88,"reasoning":"一级强催化：上调全年指引","key_signals":["上调指引"],"key_risks":["关注估值"],"veto":false}\n```'
+        return json.dumps(
+            {
+                "agent_name": "risk_contrarian",
+                "score": 2.0,
+                "stance": "bullish",
+                "confidence": 80,
+                "reasoning": "暂无文字黑天鹅",
+                "key_signals": ["无SEC调查"],
+                "key_risks": [],
+                "veto": False,
+            }
+        )
+
+    council = AgentCouncil(
+        llm_caller=hybrid_llm,
+        llm_roles={"event_catalyst", "risk_contrarian"},
+    )
+    # Stock in earnings blackout (2 days): LLM returns optimistic score +2.0 & veto=False,
+    # but deterministic Python hard floor MUST enforce veto=True and negative score.
+    dec = await council.evaluate_ticker(_make_state("stock", days_to_earnings=2))
+    assert len(called_prompts) == 2
+    by_role = {v.agent_name: v for v in dec.verdicts}
+    assert by_role["trend_momentum"].fallback_used is True
+    assert by_role["value_fundamental"].fallback_used is True
+    assert by_role["event_catalyst"].fallback_used is False
+    assert by_role["event_catalyst"].score == 3.2
+    assert by_role["risk_contrarian"].fallback_used is False
+    assert by_role["risk_contrarian"].veto is True
+    assert by_role["risk_contrarian"].score < 0
+    assert dec.approved is False
+    assert dec.consensus_label == "vetoed"
+

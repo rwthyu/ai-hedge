@@ -13,8 +13,8 @@ import {
   SeriesMarker,
   Time,
 } from 'lightweight-charts';
-import { Search, Plus, Trash2, RefreshCw, PanelRightClose, PanelRightOpen, Code2, CandlestickChart, Newspaper, MessageSquare, ExternalLink } from 'lucide-react';
-import { api, StrategyConfig } from '../services/api';
+import { Search, Plus, Trash2, RefreshCw, PanelRightClose, PanelRightOpen, Code2, CandlestickChart, Newspaper, MessageSquare, ExternalLink, Sparkles, ChevronDown, ChevronUp } from 'lucide-react';
+import { api, CouncilDecision, StrategyConfig } from '../services/api';
 
 interface Props {
   config: StrategyConfig | null;
@@ -218,6 +218,56 @@ const formatCandleTime = (t: unknown): string => {
   return typeof t === 'string' ? t : '';
 };
 
+const AGENT_SHORT_LABELS: Record<string, string> = {
+  trend_momentum: '趋势',
+  value_fundamental: '基本面',
+  event_catalyst: '催化',
+  risk_contrarian: '风控',
+};
+
+const AGENT_FULL_LABELS: Record<string, string> = {
+  trend_momentum: '趋势动量派',
+  value_fundamental: '价值基本面/ETF派',
+  event_catalyst: '事件催化派',
+  risk_contrarian: '首席风控逆向派',
+};
+
+const getCouncilAdvice = (d: CouncilDecision): { label: string; badgeClass: string; summary: string } => {
+  if (d.consensus_label === 'vetoed' || d.veto_reason) {
+    return {
+      label: '一票否决·暂避',
+      badgeClass: 'badge-red',
+      summary: d.veto_reason || '风控触发一票否决，暂不介入',
+    };
+  }
+  if (d.approved && d.consensus_label === 'strong_buy') {
+    return {
+      label: '强烈看好·可介入',
+      badgeClass: 'badge-green',
+      summary: `综合分 ${d.composite_score.toFixed(2)}，${d.bullish_count}/4 流派看多，结合日线买点择时介入`,
+    };
+  }
+  if (d.approved) {
+    return {
+      label: '通过·可择时买入',
+      badgeClass: 'badge-green',
+      summary: `综合分 ${d.composite_score.toFixed(2)}，${d.bullish_count}/4 流派看多，配合下方买点与止损执行`,
+    };
+  }
+  if (d.consensus_label === 'avoid' || d.composite_score < 0) {
+    return {
+      label: '偏空·建议回避',
+      badgeClass: 'badge-red',
+      summary: `综合分 ${d.composite_score.toFixed(2)}，风险收益比不佳，暂不参与`,
+    };
+  }
+  return {
+    label: '观望·等待买点',
+    badgeClass: 'badge-amber',
+    summary: `综合分 ${d.composite_score.toFixed(2)}，未达强买门禁，建议等待回踩或新催化`,
+  };
+};
+
 export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSaveConfig }) => {
   const [indices, setIndices] = useState<any[]>([]);
   const [symbol, setSymbol] = useState<string>(initialSymbol || 'AAPL');
@@ -235,6 +285,12 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
   const [forumVisibleCount, setForumVisibleCount] = useState<number>(10);
   const [expandedCards, setExpandedCards] = useState<Record<string, boolean>>({});
   const [loading, setLoading] = useState(false);
+
+  // 4-School Agent Council score & advice strip
+  const [agentDecision, setAgentDecision] = useState<CouncilDecision | null>(null);
+  const [agentLoading, setAgentLoading] = useState<boolean>(false);
+  const [agentError, setAgentError] = useState<string | null>(null);
+  const [showAgentDetail, setShowAgentDetail] = useState<boolean>(false);
 
   // Live auto-refresh state (default 30s)
   const [autoRefreshSec, setAutoRefreshSec] = useState<number>(30);
@@ -1190,6 +1246,39 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
 
   const currentSym = (chartPayload?.symbol || symbol).toUpperCase();
   const isIndex = currentSym.startsWith('^');
+
+  useEffect(() => {
+    setAgentDecision(null);
+    setAgentError(null);
+    setShowAgentDetail(false);
+    if (isIndex || !symbol.trim()) return;
+    let active = true;
+    api
+      .getCachedAgentScore(symbol.trim().toUpperCase())
+      .then((res) => {
+        if (active && res.cached && res.decision) {
+          setAgentDecision(res.decision);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [symbol, isIndex]);
+
+  const handleEvaluateAgents = async (forceRefresh = false) => {
+    if (isIndex || !currentSym) return;
+    setAgentLoading(true);
+    setAgentError(null);
+    try {
+      const res = await api.evaluateStockAgents(currentSym, forceRefresh);
+      setAgentDecision(res.decision);
+    } catch (e: any) {
+      setAgentError(e?.message || '打分失败');
+    } finally {
+      setAgentLoading(false);
+    }
+  };
   const inStocks = Boolean(config?.universe.stocks.includes(currentSym));
   const inEtfs = Boolean(config?.universe.etfs.includes(currentSym));
   const inPool = inStocks || inEtfs;
@@ -1470,60 +1559,225 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
             )}
           </div>
 
-          <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-            <select
-              value={autoRefreshSec}
-              onChange={(e) => setAutoRefreshSec(Number(e.target.value))}
-              style={{
-                background: 'var(--bg-elevated)',
-                border: '1px solid var(--border)',
-                color: autoRefreshSec > 0 ? '#6ee7b7' : 'var(--text-muted)',
-                padding: '7px 10px',
-                borderRadius: 8,
-                fontSize: 12,
-              }}
-            >
-              <option value={15}>● 实时刷新 15s</option>
-              <option value={30}>● 实时刷新 30s</option>
-              <option value={60}>● 实时刷新 60s</option>
-              <option value={0}>○ 自动刷新关闭</option>
-            </select>
-
-            {!isIndex && config && (
-              <button
-                className={`btn ${inPool ? 'btn-danger' : 'btn-success'}`}
-                onClick={handleTogglePool}
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap', width: '100%' }}>
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+              <select
+                value={autoRefreshSec}
+                onChange={(e) => setAutoRefreshSec(Number(e.target.value))}
+                style={{
+                  background: 'var(--bg-elevated)',
+                  border: '1px solid var(--border)',
+                  color: autoRefreshSec > 0 ? '#6ee7b7' : 'var(--text-muted)',
+                  padding: '7px 10px',
+                  borderRadius: 8,
+                  fontSize: 12,
+                }}
               >
-                {inPool ? (
-                  <>
-                    <Trash2 size={14} /> 移出股票池
-                  </>
-                ) : (
-                  <>
-                    <Plus size={14} /> 添加到{chartPayload?.asset_type === 'etf' ? ' ETF 池' : '股票池'}
-                  </>
-                )}
+                <option value={15}>● 实时刷新 15s</option>
+                <option value={30}>● 实时刷新 30s</option>
+                <option value={60}>● 实时刷新 60s</option>
+                <option value={0}>○ 自动刷新关闭</option>
+              </select>
+
+              {!isIndex && config && (
+                <button
+                  className={`btn ${inPool ? 'btn-danger' : 'btn-success'}`}
+                  onClick={handleTogglePool}
+                >
+                  {inPool ? (
+                    <>
+                      <Trash2 size={14} /> 移出股票池
+                    </>
+                  ) : (
+                    <>
+                      <Plus size={14} /> 添加到{chartPayload?.asset_type === 'etf' ? ' ETF 池' : '股票池'}
+                    </>
+                  )}
+                </button>
+              )}
+              <button
+                className="btn"
+                disabled={loading}
+                onClick={() => {
+                  loadCandles(symbol, interval, true);
+                  loadIndices(interval, true);
+                }}
+              >
+                <RefreshCw size={14} /> 立即刷新实时数据
               </button>
-            )}
-            <button
-              className="btn"
-              disabled={loading}
-              onClick={() => {
-                loadCandles(symbol, interval, true);
-                loadIndices(interval, true);
-              }}
-            >
-              <RefreshCw size={14} /> 立即刷新实时数据
-            </button>
-            <button
-              className="btn"
-              onClick={() => setShowPoolPanel((v) => !v)}
-              title={showPoolPanel ? '收起右侧股票池' : '展开右侧股票池'}
-            >
-              {showPoolPanel ? <PanelRightClose size={14} /> : <PanelRightOpen size={14} />} 股票池
-            </button>
+              <button
+                className="btn"
+                onClick={() => setShowPoolPanel((v) => !v)}
+                title={showPoolPanel ? '收起右侧股票池' : '展开右侧股票池'}
+              >
+                {showPoolPanel ? <PanelRightClose size={14} /> : <PanelRightOpen size={14} />} 股票池
+              </button>
+            </div>
+
+            {!isIndex && (() => {
+              const advice = agentDecision ? getCouncilAdvice(agentDecision) : null;
+              return (
+                <div
+                  style={{
+                    background: 'rgba(15, 21, 35, 0.72)',
+                    border: '1px solid var(--border)',
+                    borderRadius: 8,
+                    padding: '6px 12px',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 10,
+                    flexWrap: 'wrap',
+                    fontSize: 12,
+                  }}
+                >
+                  {agentLoading ? (
+                    <span style={{ color: '#93c5fd', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                      <Sparkles size={13} /> 正在运行 4流派 + Gemini 评估...
+                    </span>
+                  ) : !agentDecision ? (
+                    <>
+                      <span className="metric-label">4流派打分</span>
+                      <span style={{ color: 'var(--text-muted)' }}>当日未缓存</span>
+                      <button
+                        className="btn btn-primary"
+                        style={{ padding: '4px 10px', fontSize: 12 }}
+                        onClick={() => handleEvaluateAgents(false)}
+                      >
+                        <Sparkles size={13} /> 立即 4流派打分
+                      </button>
+                      {agentError && <span className="neg">{agentError}</span>}
+                    </>
+                  ) : (
+                    <>
+                      <span className="metric-label">4流派</span>
+                      <b className={agentDecision.composite_score >= 1.5 ? 'pos' : agentDecision.composite_score < 0 ? 'neg' : 'warn'}>
+                        {agentDecision.composite_score.toFixed(2)}/5
+                      </b>
+                      {advice && <span className={`badge ${advice.badgeClass}`}>{advice.label}</span>}
+                      <span style={{ color: 'var(--text-muted)' }}>看多 {agentDecision.bullish_count}/4</span>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                        {agentDecision.verdicts.map((v) => {
+                          const cls = v.score >= 0.8 ? 'pos' : v.score <= -0.8 ? 'neg' : 'warn';
+                          return (
+                            <span key={v.agent_name} style={{ color: '#cbd5e1' }}>
+                              {AGENT_SHORT_LABELS[v.agent_name] || v.agent_name}{' '}
+                              <b className={cls}>
+                                {v.score > 0 ? `+${v.score.toFixed(1)}` : v.score.toFixed(1)}
+                              </b>
+                            </span>
+                          );
+                        })}
+                      </div>
+                      <button
+                        className="btn"
+                        style={{ padding: '3px 8px', fontSize: 11 }}
+                        onClick={() => setShowAgentDetail((v) => !v)}
+                      >
+                        {showAgentDetail ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+                        {showAgentDetail ? '收起' : '详情'}
+                      </button>
+                      <button
+                        className="btn"
+                        style={{ padding: '3px 7px', fontSize: 12 }}
+                        title="强制重新打分 (刷新新闻+Gemini)"
+                        onClick={() => handleEvaluateAgents(true)}
+                      >
+                        ↻
+                      </button>
+                      {agentError && <span className="neg">{agentError}</span>}
+                    </>
+                  )}
+                </div>
+              );
+            })()}
           </div>
         </div>
+
+        {showAgentDetail && agentDecision && !isIndex && (() => {
+          const advice = getCouncilAdvice(agentDecision);
+          return (
+            <div
+              style={{
+                background: 'rgba(15, 21, 35, 0.85)',
+                border: '1px solid var(--border)',
+                borderRadius: 10,
+                padding: 12,
+                marginBottom: 12,
+              }}
+            >
+              <div
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  flexWrap: 'wrap',
+                  gap: 8,
+                  marginBottom: 10,
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 13 }}>
+                  <span className={`badge ${advice.badgeClass}`}>{advice.label}</span>
+                  <span style={{ color: '#e2e8f0', fontWeight: 500 }}>{advice.summary}</span>
+                </div>
+                <span className="metric-label" style={{ fontSize: 11 }}>
+                  评估时间：{agentDecision.as_of}
+                </span>
+              </div>
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
+                  gap: 10,
+                }}
+              >
+                {agentDecision.verdicts.map((v) => {
+                  const scoreCls = v.score >= 0.8 ? 'pos' : v.score <= -0.8 ? 'neg' : 'warn';
+                  return (
+                    <div
+                      key={v.agent_name}
+                      style={{
+                        background: 'var(--bg-elevated)',
+                        border: '1px solid var(--border)',
+                        borderRadius: 8,
+                        padding: 10,
+                        fontSize: 12,
+                      }}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, marginBottom: 6 }}>
+                        <b>{AGENT_FULL_LABELS[v.agent_name] || v.agent_name}</b>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                          <span className={`badge ${v.fallback_used ? 'badge-amber' : 'badge-purple'}`} style={{ fontSize: 10 }}>
+                            {v.fallback_used ? '规则兜底' : 'Gemini'}
+                          </span>
+                          <b className={scoreCls}>
+                            {v.score > 0 ? `+${v.score.toFixed(1)}` : v.score.toFixed(1)}
+                          </b>
+                        </div>
+                      </div>
+                      <div style={{ color: 'var(--text-muted)', fontSize: 11, marginBottom: 6 }}>
+                        立场：{v.stance} · 置信度：{(v.confidence * 100).toFixed(0)}%
+                        {v.veto && <span className="neg" style={{ marginLeft: 6, fontWeight: 700 }}>[一票否决]</span>}
+                      </div>
+                      <div style={{ color: '#cbd5e1', lineHeight: 1.45, marginBottom: 6 }}>
+                        {v.reasoning}
+                      </div>
+                      {v.key_signals?.slice(0, 2).map((s, idx) => (
+                        <div key={`sig-${idx}`} className="pos" style={{ fontSize: 11, lineHeight: 1.4 }}>
+                          + {s}
+                        </div>
+                      ))}
+                      {v.key_risks?.slice(0, 2).map((r, idx) => (
+                        <div key={`risk-${idx}`} className="neg" style={{ fontSize: 11, lineHeight: 1.4 }}>
+                          ! {r}
+                        </div>
+                      ))}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          );
+        })()}
 
         {/* Sub-Page Tab Bar: K线图 / 主流新闻 / 论坛热帖 */}
         <div
