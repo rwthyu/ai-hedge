@@ -32,6 +32,8 @@ class TickerAnalysisState:
     config: AgentCouncilConfig
     signal_track: str | None = None
     open_gap_pct: float | None = None
+    close_pos: float | None = None
+    low_vs_ma20_pct: float | None = None
 
 
 _WEAK_B1_SECTOR_KEYWORDS = ("financial", "energy", "health", "金融", "能源", "医药", "医疗")
@@ -53,6 +55,31 @@ def _collect_b1_caution_risks(state: TickerAnalysisState) -> list[str]:
             f"⚠️ B1跳空警惕：开盘高开 +{state.open_gap_pct:.1%}（> +1.5%），短线追高易回吐，建议确认量价承接再执行"
         )
     return alerts
+
+
+def _collect_base_caution_risks(state: TickerAnalysisState) -> list[str]:
+    """Deterministic Base caution alerts for deep MA20 breach, weak close position, and >1.5% opening gaps."""
+    if (state.signal_track or "").strip().upper() != "BASE":
+        return []
+    alerts: list[str] = []
+    if state.low_vs_ma20_pct is not None and state.low_vs_ma20_pct < -0.025:
+        alerts.append(
+            f"⚠️ Base深破警惕：盘中最低价跌破 MA20 达 {state.low_vs_ma20_pct:.1%}（< -2.5%），历史同组回踩胜率极低（0%），建议确认企稳承接再执行"
+        )
+    if state.close_pos is not None and state.close_pos < 0.60:
+        alerts.append(
+            f"⚠️ Base收弱警惕：日内收盘位置 {state.close_pos:.0%}（< 60%），历史样本内外 PF 明显弱于收强组（0.99 vs 1.90），建议防范假企稳"
+        )
+    if state.open_gap_pct is not None and state.open_gap_pct > 0.015:
+        alerts.append(
+            f"⚠️ Base跳空警惕：开盘高开 +{state.open_gap_pct:.1%}（> +1.5%），样本外高开追买 PF 仅 0.52，建议等待盘中回踩确认"
+        )
+    return alerts
+
+
+def _collect_track_caution_risks(state: TickerAnalysisState) -> list[str]:
+    """Collect all deterministic track-specific caution alerts without vetoing."""
+    return [*_collect_b1_caution_risks(state), *_collect_base_caution_risks(state)]
 
 
 def _stance_from_score(score: float) -> str:
@@ -355,7 +382,7 @@ def _fallback_risk_contrarian(state: TickerAnalysisState) -> AgentVerdict:
         score -= 1.6
         risks.append(f"历史相似形态平均最大回撤 {primary.avg_max_drawdown:.1%} 偏深")
 
-    risks.extend(_collect_b1_caution_risks(state))
+    risks.extend(_collect_track_caution_risks(state))
 
     final = _clamp_score(score)
     if final <= state.config.risk_veto_threshold:
@@ -438,7 +465,10 @@ def _build_agent_prompt(role: AgentRole, state: TickerAnalysisState) -> tuple[st
             "sector": state.metadata.sector,
             "signal_track": state.signal_track,
             "open_gap_pct": round(state.open_gap_pct, 4) if state.open_gap_pct is not None else None,
+            "close_pos": round(state.close_pos, 4) if state.close_pos is not None else None,
+            "low_vs_ma20_pct": round(state.low_vs_ma20_pct, 4) if state.low_vs_ma20_pct is not None else None,
             "b1_caution_alerts": _collect_b1_caution_risks(state),
+            "base_caution_alerts": _collect_base_caution_risks(state),
             "days_to_earnings": state.metadata.days_to_earnings,
             "earnings_blackout_days": state.config.earnings_blackout_days,
             "price_context": {
@@ -471,7 +501,10 @@ def _build_agent_prompt(role: AgentRole, state: TickerAnalysisState) -> tuple[st
             "sector": state.metadata.sector,
             "signal_track": state.signal_track,
             "open_gap_pct": round(state.open_gap_pct, 4) if state.open_gap_pct is not None else None,
+            "close_pos": round(state.close_pos, 4) if state.close_pos is not None else None,
+            "low_vs_ma20_pct": round(state.low_vs_ma20_pct, 4) if state.low_vs_ma20_pct is not None else None,
             "b1_caution_alerts": _collect_b1_caution_risks(state),
+            "base_caution_alerts": _collect_base_caution_risks(state),
             "days_to_earnings": state.metadata.days_to_earnings,
             "earnings_blackout_days": state.config.earnings_blackout_days,
             "atr_pct": state.technical.atr_pct,
@@ -631,9 +664,9 @@ class AgentCouncil:
                     py_floor = _fallback_risk_contrarian(state)
                     verdict.score = min(verdict.score, py_floor.score)
                     verdict.stance = _stance_from_score(verdict.score)
-                    b1_alerts = _collect_b1_caution_risks(state)
-                    if b1_alerts:
-                        verdict.key_risks = list(dict.fromkeys([*b1_alerts, *verdict.key_risks]))
+                    track_alerts = _collect_track_caution_risks(state)
+                    if track_alerts:
+                        verdict.key_risks = list(dict.fromkeys([*track_alerts, *verdict.key_risks]))
                     if py_floor.veto and not verdict.veto:
                         verdict.veto = True
                         verdict.key_risks = list(dict.fromkeys([*py_floor.key_risks, *verdict.key_risks]))

@@ -282,3 +282,44 @@ async def test_b1_sector_and_gap_caution_alerts():
     assert not any("B1行业警惕" in r or "B1跳空警惕" in r for r in rc_base.key_risks)
 
 
+@pytest.mark.asyncio
+async def test_base_pullback_caution_alerts():
+    council = AgentCouncil()
+
+    # 1. Base with deep MA20 breach, weak close_pos, and >1.5% gap -> 3 non-veto Base alerts
+    s_warn = _make_state("stock", days_to_earnings=25)
+    s_warn.signal_track = "Base"
+    s_warn.low_vs_ma20_pct = -0.032
+    s_warn.close_pos = 0.45
+    s_warn.open_gap_pct = 0.022
+    dec_warn = await council.evaluate_ticker(s_warn)
+    rc_warn = next(v for v in dec_warn.verdicts if v.agent_name == "risk_contrarian")
+    assert rc_warn.veto is False
+    assert any("Base深破警惕" in r for r in rc_warn.key_risks)
+    assert any("Base收弱警惕" in r for r in rc_warn.key_risks)
+    assert any("Base跳空警惕" in r for r in rc_warn.key_risks)
+    assert not any("B1" in r for r in rc_warn.key_risks)
+
+    # 2. Base with healthy pullback metrics -> none of the 3 Base alerts
+    s_ok = _make_state("stock", days_to_earnings=25)
+    s_ok.signal_track = "Base"
+    s_ok.low_vs_ma20_pct = -0.005
+    s_ok.close_pos = 0.75
+    s_ok.open_gap_pct = 0.005
+    dec_ok = await council.evaluate_ticker(s_ok)
+    rc_ok = next(v for v in dec_ok.verdicts if v.agent_name == "risk_contrarian")
+    assert rc_ok.veto is False
+    assert not any("Base深破警惕" in r or "Base收弱警惕" in r or "Base跳空警惕" in r for r in rc_ok.key_risks)
+
+    # 3. B1 with same metrics -> none of the Base alerts
+    s_b1 = _make_state("stock", days_to_earnings=25)
+    s_b1.signal_track = "B1"
+    s_b1.low_vs_ma20_pct = -0.032
+    s_b1.close_pos = 0.45
+    s_b1.open_gap_pct = 0.005
+    dec_b1 = await council.evaluate_ticker(s_b1)
+    rc_b1 = next(v for v in dec_b1.verdicts if v.agent_name == "risk_contrarian")
+    assert not any("Base深破警惕" in r or "Base收弱警惕" in r or "Base跳空警惕" in r for r in rc_b1.key_risks)
+
+
+

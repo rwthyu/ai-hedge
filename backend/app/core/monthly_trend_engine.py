@@ -1631,6 +1631,17 @@ async def scan_sp500_ndx100_monthly_trend(
         open_gap_pct: float | None = None
         if len(df) >= 2 and float(df["close"].iloc[-2]) > 0:
             open_gap_pct = (float(df["open"].iloc[-1]) / float(df["close"].iloc[-2])) - 1.0
+        close_pos: float | None = None
+        low_vs_ma20_pct: float | None = None
+        if len(df) >= 1:
+            bar_h = float(df["high"].iloc[-1])
+            bar_l = float(df["low"].iloc[-1])
+            bar_c = float(df["close"].iloc[-1])
+            close_pos = max(0.0, min(1.0, (bar_c - bar_l) / (bar_h - bar_l))) if bar_h > bar_l else 0.5
+            if len(df) >= 20:
+                ma20_v = float(df["close"].astype(float).tail(20).mean())
+                if ma20_v > 0:
+                    low_vs_ma20_pct = (bar_l / ma20_v) - 1.0
         state = TickerAnalysisState(
             sym,
             meta,
@@ -1640,6 +1651,8 @@ async def scan_sp500_ndx100_monthly_trend(
             cfg.agent_council,
             signal_track=signal_track,
             open_gap_pct=open_gap_pct,
+            close_pos=close_pos,
+            low_vs_ma20_pct=low_vs_ma20_pct,
         )
         dec = await council.evaluate_ticker(state)
         min_score = min_composite_score if m_grade == "A_M3" else max(2.0, min_composite_score)
@@ -1687,7 +1700,16 @@ async def scan_sp500_ndx100_monthly_trend(
             continue
         p_item["market_cap_b"] = mcap_b or 0.0
         m_cand_pool = match_by_sym.get(sym)
-        pool_track = "B1" if (m_cand_pool or {}).get("signal_group") == "buy_bb_breakout" else None
+        pool_sg = (m_cand_pool or {}).get("signal_group")
+        pool_track = (
+            "B1"
+            if pool_sg == "buy_bb_breakout"
+            else (
+                "O1"
+                if pool_sg == "buy_obos_oversold"
+                else ("Base" if pool_sg in ("buy_delayed_pullback", "buy_golden_cross") else None)
+            )
+        )
         ev = await _eval_symbol(sym, df, p_item["monthly_grade"], signal_track=pool_track)
         p_item["agent_composite_score"] = ev["composite_score"]
         p_item["agent_consensus"] = ev["consensus_label"]
