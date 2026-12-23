@@ -1,0 +1,965 @@
+{
+  "FULL": {
+    "0_Baseline_Cash": {
+      "years": 14.14,
+      "cagr_pct": 8.26,
+      "total_ret_pct": 207.2,
+      "max_dd_pct": -18.75,
+      "sharpe": 0.72,
+      "calmar": 0.44,
+      "trades": 399,
+      "win_rate_pct": 39.3,
+      "pf": 1.68,
+      "avg_r": 0.44,
+      "by_track": {
+        "Base": {
+          "trades": 60,
+          "win_rate_pct": 31.7,
+          "pf": 2.22,
+          "avg_r": 0.57,
+          "net_pnl": 59269.0
+        },
+        "B1": {
+          "trades": 204,
+          "win_rate_pct": 39.2,
+          "pf": 1.57,
+          "avg_r": 0.48,
+          "net_pnl": 86067.0
+        },
+        "O1": {
+          "trades": 135,
+          "win_rate_pct": 43.0,
+          "pf": 1.5,
+          "avg_r": 0.31,
+          "net_pnl": 23084.0
+        }
+      },
+      "unlocked": {}
+    },
+    "1_Bull_NoO1_Cash": {
+      "years": 14.14,
+      "cagr_pct": 7.9,
+      "total_ret_pct": 193.1,
+      "max_dd_pct": -18.87,
+      "sharpe": 0.71,
+      "calmar": 0.42,
+      "trades": 399,
+      "win_rate_pct": 39.1,
+      "pf": 1.58,
+      "avg_r": 0.41,
+      "by_track": {
+        "Base": {
+          "trades": 71,
+          "win_rate_pct": 31.0,
+          "pf": 1.92,
+          "avg_r": 0.37,
+          "net_pnl": 51862.0
+        },
+        "B1": {
+          "trades": 217,
+          "win_rate_pct": 38.7,
+          "pf": 1.37,
+          "avg_r": 0.38,
+          "net_pnl": 62797.0
+        },
+        "O1": {
+          "trades": 111,
+          "win_rate_pct": 45.0,
+          "pf": 2.13,
+          "avg_r": 0.51,
+          "net_pnl": 34668.0
+        }
+      },
+      "unlocked": {}
+    },
+    "2_Neutral_SecBull_UnlockBase": {
+      "years": 14.14,
+      "cagr_pct": 6.99,
+      "total_ret_pct": 160.0,
+      "max_dd_pct": -19.7,
+      "sharpe": 0.63,
+      "calmar": 0.35,
+      "trades": 403,
+      "win_rate_pct": 37.7,
+      "pf": 1.53,
+      "avg_r": 0.39,
+      "by_track": {
+        "Base": {
+          "trades": 80,
+          "win_rate_pct": 28.7,
+          "pf": 1.57,
+          "avg_r": 0.31,
+          "net_pnl": 40169.0
+        },
+        "B1": {
+          "trades": 186,
+          "win_rate_pct": 37.6,
+          "pf": 1.41,
+          "avg_r": 0.4,
+          "net_pnl": 56653.0
+        },
+        "O1": {
+          "trades": 137,
+          "win_rate_pct": 43.1,
+          "pf": 1.83,
+          "avg_r": 0.43,
+          "net_pnl": 34343.0
+        }
+      },
+      "unlocked": {
+        "neutral_sec_bull_base": {
+          "trades": 16,
+          "win_rate_pct": 18.8,
+          "pf": 0.29,
+          "avg_r": -0.67,
+          "net_pnl": -11042.0
+        },
+        "neutral_sec_bull_b1": {
+          "trades": 25,
+          "win_rate_pct": 40.0,
+          "pf": 2.42,
+          "avg_r": 0.97,
+          "net_pnl": 24939.0
+        }
+      }
+    },
+    "3_FullDynamic_MacroSector_Cash": {
+      "years": 14.14,
+      "cagr_pct": 4.96,
+      "total_ret_pct": 98.4,
+      "max_dd_pct": -24.99,
+      "sharpe": 0.47,
+      "calmar": 0.2,
+      "trades": 422,
+      "win_rate_pct": 36.3,
+      "pf": 1.3,
+      "avg_r": 0.28,
+      "by_track": {
+        "Base": {
+          "trades": 102,
+          "win_rate_pct": 28.4,
+          "pf": 1.28,
+          "avg_r": 0.11,
+          "net_pnl": 21482.0
+        },
+        "B1": {
+          "trades": 215,
+          "win_rate_pct": 35.8,
+          "pf": 1.17,
+          "avg_r": 0.22,
+          "net_pnl": 23778.0
+        },
+        "O1": {
+          "trades": 105,
+          "win_rate_pct": 44.8,
+          "pf": 2.32,
+          "avg_r": 0.55,
+          "net_pnl": 27644.0
+        }
+      },
+      "unlocked": {
+        "neutral_sec_bull_base": {
+          "trades": 15,
+          "win_rate_pct": 20.0,
+          "pf": 0.23,
+          "avg_r": -0.77,
+          "net_pnl": -12791.0
+        },
+        "neutral_sec_bull_b1": {
+          "trades": 26,
+          "win_rate_pct": 42.3,
+          "pf": 1.65,
+          "avg_r": 0.65,
+          "net_pnl": 9832.0
+        }
+      }
+    },
+    "4_Bear_SecBull_UnlockB1": {
+      "years": 14.14,
+      "cagr_pct": 7.82,
+      "total_ret_pct": 190.1,
+      "max_dd_pct": -19.98,
+      "sharpe": 0.66,
+      "calmar": 0.39,
+      "trades": 410,
+      "win_rate_pct": 40.2,
+      "pf": 1.49,
+      "avg_r": 0.42,
+      "by_track": {
+        "Base": {
+          "trades": 90,
+          "win_rate_pct": 30.0,
+          "pf": 1.24,
+          "avg_r": 0.11,
+          "net_pnl": 22494.0
+        },
+        "B1": {
+          "trades": 230,
+          "win_rate_pct": 41.7,
+          "pf": 1.49,
+          "avg_r": 0.46,
+          "net_pnl": 95701.0
+        },
+        "O1": {
+          "trades": 90,
+          "win_rate_pct": 46.7,
+          "pf": 2.51,
+          "avg_r": 0.61,
+          "net_pnl": 37572.0
+        }
+      },
+      "unlocked": {
+        "neutral_sec_bull_base": {
+          "trades": 12,
+          "win_rate_pct": 25.0,
+          "pf": 0.33,
+          "avg_r": -0.66,
+          "net_pnl": -11485.0
+        },
+        "neutral_sec_bull_b1": {
+          "trades": 24,
+          "win_rate_pct": 45.8,
+          "pf": 2.39,
+          "avg_r": 0.8,
+          "net_pnl": 22015.0
+        },
+        "bear_sec_bull_b1": {
+          "trades": 17,
+          "win_rate_pct": 47.1,
+          "pf": 0.85,
+          "avg_r": 0.17,
+          "net_pnl": -892.0
+        }
+      }
+    },
+    "5_Baseline_IdleSPY": {
+      "years": 14.14,
+      "cagr_pct": 13.05,
+      "total_ret_pct": 466.4,
+      "max_dd_pct": -26.7,
+      "sharpe": 0.87,
+      "calmar": 0.49,
+      "trades": 399,
+      "win_rate_pct": 39.3,
+      "pf": 1.7,
+      "avg_r": 0.44,
+      "by_track": {
+        "Base": {
+          "trades": 60,
+          "win_rate_pct": 31.7,
+          "pf": 2.46,
+          "avg_r": 0.57,
+          "net_pnl": 103393.0
+        },
+        "B1": {
+          "trades": 204,
+          "win_rate_pct": 39.2,
+          "pf": 1.49,
+          "avg_r": 0.48,
+          "net_pnl": 103824.0
+        },
+        "O1": {
+          "trades": 135,
+          "win_rate_pct": 43.0,
+          "pf": 1.57,
+          "avg_r": 0.31,
+          "net_pnl": 37927.0
+        }
+      },
+      "unlocked": {}
+    },
+    "6_FullDynamic_IdleSPY": {
+      "years": 14.14,
+      "cagr_pct": 9.96,
+      "total_ret_pct": 282.6,
+      "max_dd_pct": -24.91,
+      "sharpe": 0.7,
+      "calmar": 0.4,
+      "trades": 421,
+      "win_rate_pct": 36.3,
+      "pf": 1.31,
+      "avg_r": 0.29,
+      "by_track": {
+        "Base": {
+          "trades": 102,
+          "win_rate_pct": 28.4,
+          "pf": 1.42,
+          "avg_r": 0.16,
+          "net_pnl": 46081.0
+        },
+        "B1": {
+          "trades": 214,
+          "win_rate_pct": 36.0,
+          "pf": 1.07,
+          "avg_r": 0.23,
+          "net_pnl": 14710.0
+        },
+        "O1": {
+          "trades": 105,
+          "win_rate_pct": 44.8,
+          "pf": 2.53,
+          "avg_r": 0.56,
+          "net_pnl": 43300.0
+        }
+      },
+      "unlocked": {
+        "neutral_sec_bull_base": {
+          "trades": 14,
+          "win_rate_pct": 21.4,
+          "pf": 0.25,
+          "avg_r": -0.8,
+          "net_pnl": -16627.0
+        },
+        "neutral_sec_bull_b1": {
+          "trades": 26,
+          "win_rate_pct": 42.3,
+          "pf": 1.53,
+          "avg_r": 0.65,
+          "net_pnl": 10866.0
+        }
+      }
+    }
+  },
+  "IS_2011_2020": {
+    "0_Baseline_Cash": {
+      "years": 8.19,
+      "cagr_pct": 7.03,
+      "total_ret_pct": 74.4,
+      "max_dd_pct": -18.75,
+      "sharpe": 0.65,
+      "calmar": 0.37,
+      "trades": 225,
+      "win_rate_pct": 38.2,
+      "pf": 1.47,
+      "avg_r": 0.34,
+      "by_track": {
+        "Base": {
+          "trades": 27,
+          "win_rate_pct": 25.9,
+          "pf": 1.19,
+          "avg_r": 0.28,
+          "net_pnl": 3954.0
+        },
+        "B1": {
+          "trades": 132,
+          "win_rate_pct": 39.4,
+          "pf": 1.7,
+          "avg_r": 0.52,
+          "net_pnl": 52988.0
+        },
+        "O1": {
+          "trades": 66,
+          "win_rate_pct": 40.9,
+          "pf": 0.84,
+          "avg_r": 0.0,
+          "net_pnl": -3034.0
+        }
+      },
+      "unlocked": {}
+    },
+    "1_Bull_NoO1_Cash": {
+      "years": 8.19,
+      "cagr_pct": 7.99,
+      "total_ret_pct": 87.7,
+      "max_dd_pct": -18.87,
+      "sharpe": 0.72,
+      "calmar": 0.42,
+      "trades": 225,
+      "win_rate_pct": 39.1,
+      "pf": 1.6,
+      "avg_r": 0.35,
+      "by_track": {
+        "Base": {
+          "trades": 35,
+          "win_rate_pct": 28.6,
+          "pf": 1.12,
+          "avg_r": 0.08,
+          "net_pnl": 2676.0
+        },
+        "B1": {
+          "trades": 138,
+          "win_rate_pct": 40.6,
+          "pf": 1.82,
+          "avg_r": 0.52,
+          "net_pnl": 63465.0
+        },
+        "O1": {
+          "trades": 52,
+          "win_rate_pct": 42.3,
+          "pf": 1.04,
+          "avg_r": 0.09,
+          "net_pnl": 478.0
+        }
+      },
+      "unlocked": {}
+    },
+    "2_Neutral_SecBull_UnlockBase": {
+      "years": 8.19,
+      "cagr_pct": 6.61,
+      "total_ret_pct": 69.0,
+      "max_dd_pct": -19.7,
+      "sharpe": 0.61,
+      "calmar": 0.34,
+      "trades": 225,
+      "win_rate_pct": 36.4,
+      "pf": 1.42,
+      "avg_r": 0.32,
+      "by_track": {
+        "Base": {
+          "trades": 34,
+          "win_rate_pct": 23.5,
+          "pf": 1.24,
+          "avg_r": 0.3,
+          "net_pnl": 6048.0
+        },
+        "B1": {
+          "trades": 121,
+          "win_rate_pct": 37.2,
+          "pf": 1.63,
+          "avg_r": 0.46,
+          "net_pnl": 44263.0
+        },
+        "O1": {
+          "trades": 70,
+          "win_rate_pct": 41.4,
+          "pf": 0.89,
+          "avg_r": 0.07,
+          "net_pnl": -2071.0
+        }
+      },
+      "unlocked": {
+        "neutral_sec_bull_base": {
+          "trades": 7,
+          "win_rate_pct": 14.3,
+          "pf": 0.01,
+          "avg_r": -1.06,
+          "net_pnl": -6086.0
+        },
+        "neutral_sec_bull_b1": {
+          "trades": 16,
+          "win_rate_pct": 37.5,
+          "pf": 3.41,
+          "avg_r": 1.31,
+          "net_pnl": 21269.0
+        }
+      }
+    },
+    "3_FullDynamic_MacroSector_Cash": {
+      "years": 8.19,
+      "cagr_pct": 4.71,
+      "total_ret_pct": 45.8,
+      "max_dd_pct": -24.99,
+      "sharpe": 0.45,
+      "calmar": 0.19,
+      "trades": 237,
+      "win_rate_pct": 35.4,
+      "pf": 1.24,
+      "avg_r": 0.19,
+      "by_track": {
+        "Base": {
+          "trades": 46,
+          "win_rate_pct": 26.1,
+          "pf": 1.17,
+          "avg_r": 0.06,
+          "net_pnl": 5759.0
+        },
+        "B1": {
+          "trades": 140,
+          "win_rate_pct": 36.4,
+          "pf": 1.28,
+          "avg_r": 0.25,
+          "net_pnl": 21201.0
+        },
+        "O1": {
+          "trades": 51,
+          "win_rate_pct": 41.2,
+          "pf": 1.14,
+          "avg_r": 0.14,
+          "net_pnl": 1320.0
+        }
+      },
+      "unlocked": {
+        "neutral_sec_bull_base": {
+          "trades": 6,
+          "win_rate_pct": 0.0,
+          "pf": 0.0,
+          "avg_r": -1.62,
+          "net_pnl": -10183.0
+        },
+        "neutral_sec_bull_b1": {
+          "trades": 17,
+          "win_rate_pct": 41.2,
+          "pf": 1.65,
+          "avg_r": 0.81,
+          "net_pnl": 5509.0
+        }
+      }
+    },
+    "4_Bear_SecBull_UnlockB1": {
+      "years": 8.19,
+      "cagr_pct": 10.15,
+      "total_ret_pct": 120.8,
+      "max_dd_pct": -19.98,
+      "sharpe": 0.84,
+      "calmar": 0.51,
+      "trades": 214,
+      "win_rate_pct": 42.5,
+      "pf": 1.87,
+      "avg_r": 0.49,
+      "by_track": {
+        "Base": {
+          "trades": 35,
+          "win_rate_pct": 25.7,
+          "pf": 1.01,
+          "avg_r": 0.03,
+          "net_pnl": 440.0
+        },
+        "B1": {
+          "trades": 135,
+          "win_rate_pct": 46.7,
+          "pf": 2.33,
+          "avg_r": 0.72,
+          "net_pnl": 95024.0
+        },
+        "O1": {
+          "trades": 44,
+          "win_rate_pct": 43.2,
+          "pf": 1.16,
+          "avg_r": 0.16,
+          "net_pnl": 1533.0
+        }
+      },
+      "unlocked": {
+        "neutral_sec_bull_base": {
+          "trades": 4,
+          "win_rate_pct": 0.0,
+          "pf": 0.0,
+          "avg_r": -1.58,
+          "net_pnl": -8484.0
+        },
+        "neutral_sec_bull_b1": {
+          "trades": 16,
+          "win_rate_pct": 43.8,
+          "pf": 2.51,
+          "avg_r": 0.95,
+          "net_pnl": 13315.0
+        },
+        "bear_sec_bull_b1": {
+          "trades": 7,
+          "win_rate_pct": 71.4,
+          "pf": 6.25,
+          "avg_r": 0.88,
+          "net_pnl": 2948.0
+        }
+      }
+    },
+    "5_Baseline_IdleSPY": {
+      "years": 8.19,
+      "cagr_pct": 11.33,
+      "total_ret_pct": 140.8,
+      "max_dd_pct": -26.7,
+      "sharpe": 0.79,
+      "calmar": 0.42,
+      "trades": 225,
+      "win_rate_pct": 38.2,
+      "pf": 1.44,
+      "avg_r": 0.34,
+      "by_track": {
+        "Base": {
+          "trades": 27,
+          "win_rate_pct": 25.9,
+          "pf": 1.13,
+          "avg_r": 0.28,
+          "net_pnl": 3259.0
+        },
+        "B1": {
+          "trades": 132,
+          "win_rate_pct": 39.4,
+          "pf": 1.68,
+          "avg_r": 0.52,
+          "net_pnl": 59999.0
+        },
+        "O1": {
+          "trades": 66,
+          "win_rate_pct": 40.9,
+          "pf": 0.82,
+          "avg_r": 0.0,
+          "net_pnl": -3873.0
+        }
+      },
+      "unlocked": {}
+    },
+    "6_FullDynamic_IdleSPY": {
+      "years": 8.19,
+      "cagr_pct": 9.02,
+      "total_ret_pct": 102.8,
+      "max_dd_pct": -24.91,
+      "sharpe": 0.65,
+      "calmar": 0.36,
+      "trades": 237,
+      "win_rate_pct": 35.4,
+      "pf": 1.23,
+      "avg_r": 0.19,
+      "by_track": {
+        "Base": {
+          "trades": 46,
+          "win_rate_pct": 26.1,
+          "pf": 1.17,
+          "avg_r": 0.06,
+          "net_pnl": 6623.0
+        },
+        "B1": {
+          "trades": 139,
+          "win_rate_pct": 36.7,
+          "pf": 1.28,
+          "avg_r": 0.26,
+          "net_pnl": 24310.0
+        },
+        "O1": {
+          "trades": 52,
+          "win_rate_pct": 40.4,
+          "pf": 1.1,
+          "avg_r": 0.13,
+          "net_pnl": 1032.0
+        }
+      },
+      "unlocked": {
+        "neutral_sec_bull_base": {
+          "trades": 6,
+          "win_rate_pct": 0.0,
+          "pf": 0.0,
+          "avg_r": -1.62,
+          "net_pnl": -12047.0
+        },
+        "neutral_sec_bull_b1": {
+          "trades": 17,
+          "win_rate_pct": 41.2,
+          "pf": 1.67,
+          "avg_r": 0.81,
+          "net_pnl": 6375.0
+        }
+      }
+    }
+  },
+  "OOS_2021_2026": {
+    "0_Baseline_Cash": {
+      "years": 5.95,
+      "cagr_pct": 9.75,
+      "total_ret_pct": 73.9,
+      "max_dd_pct": -14.08,
+      "sharpe": 0.8,
+      "calmar": 0.69,
+      "trades": 171,
+      "win_rate_pct": 39.8,
+      "pf": 1.8,
+      "avg_r": 0.49,
+      "by_track": {
+        "Base": {
+          "trades": 31,
+          "win_rate_pct": 38.7,
+          "pf": 3.25,
+          "avg_r": 0.93,
+          "net_pnl": 32375.0
+        },
+        "B1": {
+          "trades": 73,
+          "win_rate_pct": 37.0,
+          "pf": 1.27,
+          "avg_r": 0.21,
+          "net_pnl": 11870.0
+        },
+        "O1": {
+          "trades": 67,
+          "win_rate_pct": 43.3,
+          "pf": 1.93,
+          "avg_r": 0.58,
+          "net_pnl": 14717.0
+        }
+      },
+      "unlocked": {}
+    },
+    "1_Bull_NoO1_Cash": {
+      "years": 5.95,
+      "cagr_pct": 6.7,
+      "total_ret_pct": 47.1,
+      "max_dd_pct": -15.17,
+      "sharpe": 0.61,
+      "calmar": 0.44,
+      "trades": 178,
+      "win_rate_pct": 37.6,
+      "pf": 1.42,
+      "avg_r": 0.36,
+      "by_track": {
+        "Base": {
+          "trades": 38,
+          "win_rate_pct": 31.6,
+          "pf": 2.28,
+          "avg_r": 0.58,
+          "net_pnl": 23319.0
+        },
+        "B1": {
+          "trades": 83,
+          "win_rate_pct": 34.9,
+          "pf": 0.86,
+          "avg_r": -0.05,
+          "net_pnl": -6675.0
+        },
+        "O1": {
+          "trades": 57,
+          "win_rate_pct": 45.6,
+          "pf": 2.52,
+          "avg_r": 0.82,
+          "net_pnl": 14810.0
+        }
+      },
+      "unlocked": {}
+    },
+    "2_Neutral_SecBull_UnlockBase": {
+      "years": 5.95,
+      "cagr_pct": 8.05,
+      "total_ret_pct": 58.5,
+      "max_dd_pct": -13.71,
+      "sharpe": 0.71,
+      "calmar": 0.59,
+      "trades": 174,
+      "win_rate_pct": 40.2,
+      "pf": 1.61,
+      "avg_r": 0.47,
+      "by_track": {
+        "Base": {
+          "trades": 42,
+          "win_rate_pct": 35.7,
+          "pf": 2.11,
+          "avg_r": 0.58,
+          "net_pnl": 27219.0
+        },
+        "B1": {
+          "trades": 68,
+          "win_rate_pct": 38.2,
+          "pf": 0.94,
+          "avg_r": 0.04,
+          "net_pnl": -2559.0
+        },
+        "O1": {
+          "trades": 64,
+          "win_rate_pct": 45.3,
+          "pf": 2.81,
+          "avg_r": 0.85,
+          "net_pnl": 23595.0
+        }
+      },
+      "unlocked": {
+        "neutral_sec_bull_base": {
+          "trades": 7,
+          "win_rate_pct": 28.6,
+          "pf": 0.53,
+          "avg_r": -0.28,
+          "net_pnl": -2293.0
+        },
+        "neutral_sec_bull_b1": {
+          "trades": 8,
+          "win_rate_pct": 37.5,
+          "pf": 0.39,
+          "avg_r": -0.31,
+          "net_pnl": -3236.0
+        }
+      }
+    },
+    "3_FullDynamic_MacroSector_Cash": {
+      "years": 5.95,
+      "cagr_pct": 5.43,
+      "total_ret_pct": 37.0,
+      "max_dd_pct": -16.71,
+      "sharpe": 0.5,
+      "calmar": 0.33,
+      "trades": 184,
+      "win_rate_pct": 37.5,
+      "pf": 1.32,
+      "avg_r": 0.34,
+      "by_track": {
+        "Base": {
+          "trades": 52,
+          "win_rate_pct": 30.8,
+          "pf": 1.61,
+          "avg_r": 0.31,
+          "net_pnl": 16257.0
+        },
+        "B1": {
+          "trades": 81,
+          "win_rate_pct": 35.8,
+          "pf": 0.87,
+          "avg_r": -0.01,
+          "net_pnl": -6306.0
+        },
+        "O1": {
+          "trades": 51,
+          "win_rate_pct": 47.1,
+          "pf": 3.26,
+          "avg_r": 0.93,
+          "net_pnl": 16638.0
+        }
+      },
+      "unlocked": {
+        "neutral_sec_bull_base": {
+          "trades": 7,
+          "win_rate_pct": 42.9,
+          "pf": 0.72,
+          "avg_r": -0.07,
+          "net_pnl": -957.0
+        },
+        "neutral_sec_bull_b1": {
+          "trades": 8,
+          "win_rate_pct": 37.5,
+          "pf": 0.48,
+          "avg_r": -0.31,
+          "net_pnl": -2351.0
+        }
+      }
+    },
+    "4_Bear_SecBull_UnlockB1": {
+      "years": 5.95,
+      "cagr_pct": 4.74,
+      "total_ret_pct": 31.7,
+      "max_dd_pct": -16.51,
+      "sharpe": 0.42,
+      "calmar": 0.29,
+      "trades": 195,
+      "win_rate_pct": 37.9,
+      "pf": 1.24,
+      "avg_r": 0.28,
+      "by_track": {
+        "Base": {
+          "trades": 52,
+          "win_rate_pct": 32.7,
+          "pf": 1.55,
+          "avg_r": 0.31,
+          "net_pnl": 14973.0
+        },
+        "B1": {
+          "trades": 102,
+          "win_rate_pct": 35.3,
+          "pf": 0.87,
+          "avg_r": -0.06,
+          "net_pnl": -7594.0
+        },
+        "O1": {
+          "trades": 41,
+          "win_rate_pct": 51.2,
+          "pf": 3.39,
+          "avg_r": 1.09,
+          "net_pnl": 14613.0
+        }
+      },
+      "unlocked": {
+        "neutral_sec_bull_base": {
+          "trades": 7,
+          "win_rate_pct": 42.9,
+          "pf": 0.72,
+          "avg_r": -0.07,
+          "net_pnl": -952.0
+        },
+        "neutral_sec_bull_b1": {
+          "trades": 6,
+          "win_rate_pct": 50.0,
+          "pf": 0.73,
+          "avg_r": -0.11,
+          "net_pnl": -657.0
+        },
+        "bear_sec_bull_b1": {
+          "trades": 10,
+          "win_rate_pct": 30.0,
+          "pf": 0.3,
+          "avg_r": -0.33,
+          "net_pnl": -1719.0
+        }
+      }
+    },
+    "5_Baseline_IdleSPY": {
+      "years": 5.95,
+      "cagr_pct": 15.32,
+      "total_ret_pct": 133.5,
+      "max_dd_pct": -18.22,
+      "sharpe": 0.96,
+      "calmar": 0.84,
+      "trades": 171,
+      "win_rate_pct": 39.8,
+      "pf": 1.82,
+      "avg_r": 0.49,
+      "by_track": {
+        "Base": {
+          "trades": 31,
+          "win_rate_pct": 38.7,
+          "pf": 3.43,
+          "avg_r": 0.93,
+          "net_pnl": 41962.0
+        },
+        "B1": {
+          "trades": 73,
+          "win_rate_pct": 37.0,
+          "pf": 1.24,
+          "avg_r": 0.21,
+          "net_pnl": 12159.0
+        },
+        "O1": {
+          "trades": 67,
+          "win_rate_pct": 43.3,
+          "pf": 1.93,
+          "avg_r": 0.58,
+          "net_pnl": 17095.0
+        }
+      },
+      "unlocked": {}
+    },
+    "6_FullDynamic_IdleSPY": {
+      "years": 5.95,
+      "cagr_pct": 10.58,
+      "total_ret_pct": 81.9,
+      "max_dd_pct": -16.69,
+      "sharpe": 0.73,
+      "calmar": 0.63,
+      "trades": 184,
+      "win_rate_pct": 37.5,
+      "pf": 1.28,
+      "avg_r": 0.31,
+      "by_track": {
+        "Base": {
+          "trades": 52,
+          "win_rate_pct": 30.8,
+          "pf": 1.56,
+          "avg_r": 0.21,
+          "net_pnl": 17411.0
+        },
+        "B1": {
+          "trades": 80,
+          "win_rate_pct": 36.2,
+          "pf": 0.83,
+          "avg_r": 0.01,
+          "net_pnl": -8917.0
+        },
+        "O1": {
+          "trades": 52,
+          "win_rate_pct": 46.2,
+          "pf": 3.0,
+          "avg_r": 0.89,
+          "net_pnl": 17263.0
+        }
+      },
+      "unlocked": {
+        "neutral_sec_bull_base": {
+          "trades": 8,
+          "win_rate_pct": 37.5,
+          "pf": 0.62,
+          "avg_r": -0.11,
+          "net_pnl": -1727.0
+        },
+        "neutral_sec_bull_b1": {
+          "trades": 8,
+          "win_rate_pct": 37.5,
+          "pf": 0.49,
+          "avg_r": -0.31,
+          "net_pnl": -2618.0
+        }
+      }
+    }
+  }
+}

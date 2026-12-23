@@ -1,0 +1,1898 @@
+{
+  "FULL": {
+    "M1_Monthly_Base_Close": {
+      "years": 14.14,
+      "cagr_pct": 8.26,
+      "max_dd_pct": -18.75,
+      "sharpe": 0.72,
+      "calmar": 0.44,
+      "trades": 399,
+      "win_rate_pct": 39.3,
+      "pf": 1.68,
+      "pf_ex_top3": 1.36,
+      "avg_r": 0.44,
+      "by_track": {
+        "Base": {
+          "trades": 60,
+          "win_rate_pct": 31.7,
+          "pf": 2.22,
+          "avg_r": 0.57,
+          "net_pnl": 59269.0
+        },
+        "B1": {
+          "trades": 204,
+          "win_rate_pct": 39.2,
+          "pf": 1.57,
+          "avg_r": 0.48,
+          "net_pnl": 86067.0
+        },
+        "O1": {
+          "trades": 135,
+          "win_rate_pct": 43.0,
+          "pf": 1.5,
+          "avg_r": 0.31,
+          "net_pnl": 23084.0
+        }
+      },
+      "b1_audit": {
+        "pf_all": 1.57,
+        "pf_ex_top3": 1.18,
+        "top3_gross_share_pct": 24.6,
+        "top3_trades": [
+          {
+            "symbol": "STX",
+            "entry_date": "2025-07-31",
+            "exit_date": "2026-03-26",
+            "pnl_usd": 30010.0,
+            "r_mult": 14.58
+          },
+          {
+            "symbol": "NFLX",
+            "entry_date": "2018-01-02",
+            "exit_date": "2018-08-02",
+            "pnl_usd": 16743.0,
+            "r_mult": 10.08
+          },
+          {
+            "symbol": "TTWO",
+            "entry_date": "2017-04-19",
+            "exit_date": "2017-12-20",
+            "pnl_usd": 11809.0,
+            "r_mult": 15.69
+          }
+        ]
+      }
+    },
+    "M2_Monthly_DualGate_Close": {
+      "years": 14.14,
+      "cagr_pct": 5.87,
+      "max_dd_pct": -15.14,
+      "sharpe": 0.62,
+      "calmar": 0.39,
+      "trades": 379,
+      "win_rate_pct": 39.8,
+      "pf": 1.38,
+      "pf_ex_top3": 1.2,
+      "avg_r": 0.35,
+      "by_track": {
+        "Base": {
+          "trades": 40,
+          "win_rate_pct": 25.0,
+          "pf": 0.58,
+          "avg_r": -0.23,
+          "net_pnl": -15021.0
+        },
+        "B1": {
+          "trades": 136,
+          "win_rate_pct": 41.2,
+          "pf": 1.53,
+          "avg_r": 0.53,
+          "net_pnl": 57065.0
+        },
+        "O1": {
+          "trades": 203,
+          "win_rate_pct": 41.9,
+          "pf": 1.56,
+          "avg_r": 0.34,
+          "net_pnl": 43242.0
+        }
+      },
+      "b1_audit": {
+        "pf_all": 1.53,
+        "pf_ex_top3": 1.16,
+        "top3_gross_share_pct": 24.2,
+        "top3_trades": [
+          {
+            "symbol": "NFLX",
+            "entry_date": "2018-01-02",
+            "exit_date": "2018-08-02",
+            "pnl_usd": 15985.0,
+            "r_mult": 10.08
+          },
+          {
+            "symbol": "TTWO",
+            "entry_date": "2017-04-19",
+            "exit_date": "2017-12-20",
+            "pnl_usd": 12194.0,
+            "r_mult": 15.69
+          },
+          {
+            "symbol": "AXON",
+            "entry_date": "2024-09-12",
+            "exit_date": "2025-01-16",
+            "pnl_usd": 11844.0,
+            "r_mult": 6.31
+          }
+        ]
+      }
+    },
+    "M3_Monthly_Base_NextOpen": {
+      "years": 14.14,
+      "cagr_pct": 7.81,
+      "max_dd_pct": -18.14,
+      "sharpe": 0.7,
+      "calmar": 0.43,
+      "trades": 388,
+      "win_rate_pct": 42.3,
+      "pf": 1.64,
+      "pf_ex_top3": 1.38,
+      "avg_r": 0.42,
+      "by_track": {
+        "Base": {
+          "trades": 59,
+          "win_rate_pct": 32.2,
+          "pf": 1.29,
+          "avg_r": 0.21,
+          "net_pnl": 14688.0
+        },
+        "B1": {
+          "trades": 202,
+          "win_rate_pct": 42.1,
+          "pf": 1.74,
+          "avg_r": 0.48,
+          "net_pnl": 114296.0
+        },
+        "O1": {
+          "trades": 127,
+          "win_rate_pct": 47.2,
+          "pf": 1.67,
+          "avg_r": 0.41,
+          "net_pnl": 27410.0
+        }
+      },
+      "b1_audit": {
+        "pf_all": 1.74,
+        "pf_ex_top3": 1.33,
+        "top3_gross_share_pct": 23.5,
+        "top3_trades": [
+          {
+            "symbol": "STX",
+            "entry_date": "2025-08-01",
+            "exit_date": "2026-03-26",
+            "pnl_usd": 33436.0,
+            "r_mult": 14.82
+          },
+          {
+            "symbol": "NFLX",
+            "entry_date": "2018-01-03",
+            "exit_date": "2018-08-02",
+            "pnl_usd": 16742.0,
+            "r_mult": 10.01
+          },
+          {
+            "symbol": "ATI",
+            "entry_date": "2026-02-04",
+            "exit_date": "2026-09-18",
+            "pnl_usd": 12914.0,
+            "r_mult": 4.72
+          }
+        ]
+      }
+    },
+    "M4_Monthly_DualGate_NextOpen": {
+      "years": 14.14,
+      "cagr_pct": 6.27,
+      "max_dd_pct": -16.97,
+      "sharpe": 0.63,
+      "calmar": 0.37,
+      "trades": 371,
+      "win_rate_pct": 39.9,
+      "pf": 1.38,
+      "pf_ex_top3": 1.2,
+      "avg_r": 0.4,
+      "by_track": {
+        "Base": {
+          "trades": 40,
+          "win_rate_pct": 25.0,
+          "pf": 0.54,
+          "avg_r": -0.26,
+          "net_pnl": -20620.0
+        },
+        "B1": {
+          "trades": 139,
+          "win_rate_pct": 41.0,
+          "pf": 1.56,
+          "avg_r": 0.61,
+          "net_pnl": 70129.0
+        },
+        "O1": {
+          "trades": 192,
+          "win_rate_pct": 42.2,
+          "pf": 1.58,
+          "avg_r": 0.38,
+          "net_pnl": 46690.0
+        }
+      },
+      "b1_audit": {
+        "pf_all": 1.56,
+        "pf_ex_top3": 1.19,
+        "top3_gross_share_pct": 23.2,
+        "top3_trades": [
+          {
+            "symbol": "NFLX",
+            "entry_date": "2018-01-03",
+            "exit_date": "2018-08-02",
+            "pnl_usd": 18078.0,
+            "r_mult": 10.01
+          },
+          {
+            "symbol": "AXON",
+            "entry_date": "2024-09-13",
+            "exit_date": "2025-01-16",
+            "pnl_usd": 13755.0,
+            "r_mult": 6.35
+          },
+          {
+            "symbol": "TTWO",
+            "entry_date": "2017-04-20",
+            "exit_date": "2017-12-20",
+            "pnl_usd": 13738.0,
+            "r_mult": 15.58
+          }
+        ]
+      }
+    },
+    "W1_Weekly_Base_Close": {
+      "years": 14.14,
+      "cagr_pct": 8.71,
+      "max_dd_pct": -20.57,
+      "sharpe": 0.75,
+      "calmar": 0.42,
+      "trades": 365,
+      "win_rate_pct": 40.0,
+      "pf": 1.54,
+      "pf_ex_top3": 1.37,
+      "avg_r": 0.48,
+      "by_track": {
+        "Base": {
+          "trades": 87,
+          "win_rate_pct": 32.2,
+          "pf": 1.26,
+          "avg_r": 0.21,
+          "net_pnl": 24933.0
+        },
+        "B1": {
+          "trades": 252,
+          "win_rate_pct": 42.1,
+          "pf": 1.64,
+          "avg_r": 0.55,
+          "net_pnl": 143048.0
+        },
+        "O1": {
+          "trades": 26,
+          "win_rate_pct": 46.2,
+          "pf": 2.06,
+          "avg_r": 0.75,
+          "net_pnl": 12710.0
+        }
+      },
+      "b1_audit": {
+        "pf_all": 1.64,
+        "pf_ex_top3": 1.4,
+        "top3_gross_share_pct": 14.9,
+        "top3_trades": [
+          {
+            "symbol": "NFLX",
+            "entry_date": "2018-01-02",
+            "exit_date": "2018-08-02",
+            "pnl_usd": 19963.0,
+            "r_mult": 10.08
+          },
+          {
+            "symbol": "ALGN",
+            "entry_date": "2017-04-20",
+            "exit_date": "2017-12-27",
+            "pnl_usd": 19864.0,
+            "r_mult": 20.18
+          },
+          {
+            "symbol": "CRWD",
+            "entry_date": "2023-10-06",
+            "exit_date": "2024-04-15",
+            "pnl_usd": 14703.0,
+            "r_mult": 6.97
+          }
+        ]
+      }
+    },
+    "W2_Weekly_DualGate_Close": {
+      "years": 14.14,
+      "cagr_pct": 8.93,
+      "max_dd_pct": -15.31,
+      "sharpe": 0.79,
+      "calmar": 0.58,
+      "trades": 309,
+      "win_rate_pct": 40.8,
+      "pf": 1.65,
+      "pf_ex_top3": 1.45,
+      "avg_r": 0.53,
+      "by_track": {
+        "Base": {
+          "trades": 75,
+          "win_rate_pct": 40.0,
+          "pf": 1.62,
+          "avg_r": 0.47,
+          "net_pnl": 41855.0
+        },
+        "B1": {
+          "trades": 194,
+          "win_rate_pct": 39.7,
+          "pf": 1.62,
+          "avg_r": 0.5,
+          "net_pnl": 126562.0
+        },
+        "O1": {
+          "trades": 40,
+          "win_rate_pct": 47.5,
+          "pf": 2.04,
+          "avg_r": 0.78,
+          "net_pnl": 22050.0
+        }
+      },
+      "b1_audit": {
+        "pf_all": 1.62,
+        "pf_ex_top3": 1.34,
+        "top3_gross_share_pct": 17.2,
+        "top3_trades": [
+          {
+            "symbol": "ALGN",
+            "entry_date": "2017-04-24",
+            "exit_date": "2017-12-27",
+            "pnl_usd": 20015.0,
+            "r_mult": 19.26
+          },
+          {
+            "symbol": "NFLX",
+            "entry_date": "2018-01-02",
+            "exit_date": "2018-08-02",
+            "pnl_usd": 18689.0,
+            "r_mult": 10.08
+          },
+          {
+            "symbol": "DELL",
+            "entry_date": "2024-02-22",
+            "exit_date": "2024-07-05",
+            "pnl_usd": 18345.0,
+            "r_mult": 6.33
+          }
+        ]
+      }
+    },
+    "W3_Weekly_Base_NextOpen": {
+      "years": 14.14,
+      "cagr_pct": 8.01,
+      "max_dd_pct": -19.3,
+      "sharpe": 0.7,
+      "calmar": 0.42,
+      "trades": 363,
+      "win_rate_pct": 40.8,
+      "pf": 1.47,
+      "pf_ex_top3": 1.3,
+      "avg_r": 0.48,
+      "by_track": {
+        "Base": {
+          "trades": 80,
+          "win_rate_pct": 32.5,
+          "pf": 1.23,
+          "avg_r": 0.18,
+          "net_pnl": 19765.0
+        },
+        "B1": {
+          "trades": 254,
+          "win_rate_pct": 42.5,
+          "pf": 1.54,
+          "avg_r": 0.54,
+          "net_pnl": 126209.0
+        },
+        "O1": {
+          "trades": 29,
+          "win_rate_pct": 48.3,
+          "pf": 1.82,
+          "avg_r": 0.73,
+          "net_pnl": 11916.0
+        }
+      },
+      "b1_audit": {
+        "pf_all": 1.54,
+        "pf_ex_top3": 1.31,
+        "top3_gross_share_pct": 15.0,
+        "top3_trades": [
+          {
+            "symbol": "ALGN",
+            "entry_date": "2017-04-21",
+            "exit_date": "2017-12-27",
+            "pnl_usd": 20250.0,
+            "r_mult": 20.13
+          },
+          {
+            "symbol": "NFLX",
+            "entry_date": "2018-01-03",
+            "exit_date": "2018-08-02",
+            "pnl_usd": 19016.0,
+            "r_mult": 10.01
+          },
+          {
+            "symbol": "CRWD",
+            "entry_date": "2023-10-09",
+            "exit_date": "2024-04-15",
+            "pnl_usd": 14726.0,
+            "r_mult": 6.98
+          }
+        ]
+      }
+    },
+    "W4_Weekly_DualGate_NextOpen": {
+      "years": 14.14,
+      "cagr_pct": 7.98,
+      "max_dd_pct": -17.58,
+      "sharpe": 0.72,
+      "calmar": 0.45,
+      "trades": 305,
+      "win_rate_pct": 41.6,
+      "pf": 1.59,
+      "pf_ex_top3": 1.39,
+      "avg_r": 0.49,
+      "by_track": {
+        "Base": {
+          "trades": 75,
+          "win_rate_pct": 40.0,
+          "pf": 1.46,
+          "avg_r": 0.36,
+          "net_pnl": 28819.0
+        },
+        "B1": {
+          "trades": 190,
+          "win_rate_pct": 41.1,
+          "pf": 1.64,
+          "avg_r": 0.52,
+          "net_pnl": 113964.0
+        },
+        "O1": {
+          "trades": 40,
+          "win_rate_pct": 47.5,
+          "pf": 1.62,
+          "avg_r": 0.6,
+          "net_pnl": 12427.0
+        }
+      },
+      "b1_audit": {
+        "pf_all": 1.64,
+        "pf_ex_top3": 1.34,
+        "top3_gross_share_pct": 18.0,
+        "top3_trades": [
+          {
+            "symbol": "ALGN",
+            "entry_date": "2017-04-25",
+            "exit_date": "2017-12-27",
+            "pnl_usd": 19068.0,
+            "r_mult": 19.06
+          },
+          {
+            "symbol": "NFLX",
+            "entry_date": "2018-01-03",
+            "exit_date": "2018-08-02",
+            "pnl_usd": 17964.0,
+            "r_mult": 10.01
+          },
+          {
+            "symbol": "DELL",
+            "entry_date": "2024-02-23",
+            "exit_date": "2024-07-05",
+            "pnl_usd": 15814.0,
+            "r_mult": 6.17
+          }
+        ]
+      }
+    },
+    "S1_Monthly_Base_IdleSPY_T1": {
+      "years": 14.14,
+      "cagr_pct": 12.55,
+      "max_dd_pct": -24.66,
+      "sharpe": 0.85,
+      "calmar": 0.51,
+      "trades": 388,
+      "win_rate_pct": 42.3,
+      "pf": 1.6,
+      "pf_ex_top3": 1.31,
+      "avg_r": 0.42,
+      "by_track": {
+        "Base": {
+          "trades": 59,
+          "win_rate_pct": 32.2,
+          "pf": 1.27,
+          "avg_r": 0.21,
+          "net_pnl": 19836.0
+        },
+        "B1": {
+          "trades": 202,
+          "win_rate_pct": 42.1,
+          "pf": 1.68,
+          "avg_r": 0.48,
+          "net_pnl": 150906.0
+        },
+        "O1": {
+          "trades": 127,
+          "win_rate_pct": 47.2,
+          "pf": 1.69,
+          "avg_r": 0.41,
+          "net_pnl": 40907.0
+        }
+      },
+      "b1_audit": {
+        "pf_all": 1.68,
+        "pf_ex_top3": 1.22,
+        "top3_gross_share_pct": 27.5,
+        "top3_trades": [
+          {
+            "symbol": "STX",
+            "entry_date": "2025-08-01",
+            "exit_date": "2026-03-26",
+            "pnl_usd": 58286.0,
+            "r_mult": 14.82
+          },
+          {
+            "symbol": "ATI",
+            "entry_date": "2026-02-04",
+            "exit_date": "2026-09-18",
+            "pnl_usd": 23458.0,
+            "r_mult": 4.72
+          },
+          {
+            "symbol": "NFLX",
+            "entry_date": "2018-01-03",
+            "exit_date": "2018-08-02",
+            "pnl_usd": 20281.0,
+            "r_mult": 10.01
+          }
+        ]
+      }
+    },
+    "S2_Monthly_DualGate_IdleSPY_T1": {
+      "years": 14.14,
+      "cagr_pct": 10.76,
+      "max_dd_pct": -23.13,
+      "sharpe": 0.77,
+      "calmar": 0.47,
+      "trades": 373,
+      "win_rate_pct": 39.9,
+      "pf": 1.25,
+      "pf_ex_top3": 1.09,
+      "avg_r": 0.37,
+      "by_track": {
+        "Base": {
+          "trades": 41,
+          "win_rate_pct": 26.8,
+          "pf": 0.55,
+          "avg_r": -0.19,
+          "net_pnl": -30875.0
+        },
+        "B1": {
+          "trades": 138,
+          "win_rate_pct": 40.6,
+          "pf": 1.33,
+          "avg_r": 0.52,
+          "net_pnl": 56520.0
+        },
+        "O1": {
+          "trades": 194,
+          "win_rate_pct": 42.3,
+          "pf": 1.57,
+          "avg_r": 0.37,
+          "net_pnl": 62546.0
+        }
+      },
+      "b1_audit": {
+        "pf_all": 1.33,
+        "pf_ex_top3": 0.99,
+        "top3_gross_share_pct": 25.3,
+        "top3_trades": [
+          {
+            "symbol": "AXON",
+            "entry_date": "2024-09-13",
+            "exit_date": "2025-01-16",
+            "pnl_usd": 22251.0,
+            "r_mult": 6.35
+          },
+          {
+            "symbol": "NFLX",
+            "entry_date": "2018-01-03",
+            "exit_date": "2018-08-02",
+            "pnl_usd": 20679.0,
+            "r_mult": 10.01
+          },
+          {
+            "symbol": "TTWO",
+            "entry_date": "2017-04-20",
+            "exit_date": "2017-12-20",
+            "pnl_usd": 14887.0,
+            "r_mult": 15.58
+          }
+        ]
+      }
+    }
+  },
+  "IS_2012_2020": {
+    "M1_Monthly_Base_Close": {
+      "years": 8.19,
+      "cagr_pct": 7.03,
+      "max_dd_pct": -18.75,
+      "sharpe": 0.65,
+      "calmar": 0.37,
+      "trades": 225,
+      "win_rate_pct": 38.2,
+      "pf": 1.47,
+      "pf_ex_top3": 1.14,
+      "avg_r": 0.34,
+      "by_track": {
+        "Base": {
+          "trades": 27,
+          "win_rate_pct": 25.9,
+          "pf": 1.19,
+          "avg_r": 0.28,
+          "net_pnl": 3954.0
+        },
+        "B1": {
+          "trades": 132,
+          "win_rate_pct": 39.4,
+          "pf": 1.7,
+          "avg_r": 0.52,
+          "net_pnl": 52988.0
+        },
+        "O1": {
+          "trades": 66,
+          "win_rate_pct": 40.9,
+          "pf": 0.84,
+          "avg_r": 0.0,
+          "net_pnl": -3034.0
+        }
+      },
+      "b1_audit": {
+        "pf_all": 1.7,
+        "pf_ex_top3": 1.2,
+        "top3_gross_share_pct": 29.6,
+        "top3_trades": [
+          {
+            "symbol": "NFLX",
+            "entry_date": "2018-01-02",
+            "exit_date": "2018-08-02",
+            "pnl_usd": 16743.0,
+            "r_mult": 10.08
+          },
+          {
+            "symbol": "TTWO",
+            "entry_date": "2017-04-19",
+            "exit_date": "2017-12-20",
+            "pnl_usd": 11809.0,
+            "r_mult": 15.69
+          },
+          {
+            "symbol": "ILMN",
+            "entry_date": "2013-06-25",
+            "exit_date": "2014-04-01",
+            "pnl_usd": 9579.0,
+            "r_mult": 12.74
+          }
+        ]
+      }
+    },
+    "M2_Monthly_DualGate_Close": {
+      "years": 8.19,
+      "cagr_pct": 7.18,
+      "max_dd_pct": -14.96,
+      "sharpe": 0.72,
+      "calmar": 0.48,
+      "trades": 205,
+      "win_rate_pct": 39.5,
+      "pf": 1.52,
+      "pf_ex_top3": 1.18,
+      "avg_r": 0.39,
+      "by_track": {
+        "Base": {
+          "trades": 14,
+          "win_rate_pct": 28.6,
+          "pf": 0.76,
+          "avg_r": -0.19,
+          "net_pnl": -2328.0
+        },
+        "B1": {
+          "trades": 94,
+          "win_rate_pct": 41.5,
+          "pf": 1.73,
+          "avg_r": 0.61,
+          "net_pnl": 45479.0
+        },
+        "O1": {
+          "trades": 97,
+          "win_rate_pct": 39.2,
+          "pf": 1.35,
+          "avg_r": 0.25,
+          "net_pnl": 10962.0
+        }
+      },
+      "b1_audit": {
+        "pf_all": 1.73,
+        "pf_ex_top3": 1.15,
+        "top3_gross_share_pct": 33.3,
+        "top3_trades": [
+          {
+            "symbol": "NFLX",
+            "entry_date": "2018-01-02",
+            "exit_date": "2018-08-02",
+            "pnl_usd": 15985.0,
+            "r_mult": 10.08
+          },
+          {
+            "symbol": "TTWO",
+            "entry_date": "2017-04-19",
+            "exit_date": "2017-12-20",
+            "pnl_usd": 12194.0,
+            "r_mult": 15.69
+          },
+          {
+            "symbol": "WYNN",
+            "entry_date": "2013-09-10",
+            "exit_date": "2014-04-08",
+            "pnl_usd": 7792.0,
+            "r_mult": 8.27
+          }
+        ]
+      }
+    },
+    "M3_Monthly_Base_NextOpen": {
+      "years": 8.19,
+      "cagr_pct": 9.28,
+      "max_dd_pct": -18.14,
+      "sharpe": 0.83,
+      "calmar": 0.51,
+      "trades": 214,
+      "win_rate_pct": 42.1,
+      "pf": 1.74,
+      "pf_ex_top3": 1.38,
+      "avg_r": 0.42,
+      "by_track": {
+        "Base": {
+          "trades": 29,
+          "win_rate_pct": 31.0,
+          "pf": 1.54,
+          "avg_r": 0.38,
+          "net_pnl": 11338.0
+        },
+        "B1": {
+          "trades": 126,
+          "win_rate_pct": 41.3,
+          "pf": 1.87,
+          "avg_r": 0.52,
+          "net_pnl": 61438.0
+        },
+        "O1": {
+          "trades": 59,
+          "win_rate_pct": 49.2,
+          "pf": 1.35,
+          "avg_r": 0.21,
+          "net_pnl": 4811.0
+        }
+      },
+      "b1_audit": {
+        "pf_all": 1.87,
+        "pf_ex_top3": 1.33,
+        "top3_gross_share_pct": 28.8,
+        "top3_trades": [
+          {
+            "symbol": "NFLX",
+            "entry_date": "2018-01-03",
+            "exit_date": "2018-08-02",
+            "pnl_usd": 16742.0,
+            "r_mult": 10.01
+          },
+          {
+            "symbol": "TTWO",
+            "entry_date": "2017-04-20",
+            "exit_date": "2017-12-20",
+            "pnl_usd": 11776.0,
+            "r_mult": 15.58
+          },
+          {
+            "symbol": "ILMN",
+            "entry_date": "2013-06-26",
+            "exit_date": "2014-04-01",
+            "pnl_usd": 9452.0,
+            "r_mult": 12.57
+          }
+        ]
+      }
+    },
+    "M4_Monthly_DualGate_NextOpen": {
+      "years": 8.19,
+      "cagr_pct": 8.8,
+      "max_dd_pct": -15.35,
+      "sharpe": 0.83,
+      "calmar": 0.57,
+      "trades": 197,
+      "win_rate_pct": 41.1,
+      "pf": 1.62,
+      "pf_ex_top3": 1.27,
+      "avg_r": 0.49,
+      "by_track": {
+        "Base": {
+          "trades": 11,
+          "win_rate_pct": 18.2,
+          "pf": 0.13,
+          "avg_r": -0.68,
+          "net_pnl": -9198.0
+        },
+        "B1": {
+          "trades": 95,
+          "win_rate_pct": 43.2,
+          "pf": 1.91,
+          "avg_r": 0.78,
+          "net_pnl": 62762.0
+        },
+        "O1": {
+          "trades": 91,
+          "win_rate_pct": 41.8,
+          "pf": 1.49,
+          "avg_r": 0.33,
+          "net_pnl": 15850.0
+        }
+      },
+      "b1_audit": {
+        "pf_all": 1.91,
+        "pf_ex_top3": 1.33,
+        "top3_gross_share_pct": 30.1,
+        "top3_trades": [
+          {
+            "symbol": "NFLX",
+            "entry_date": "2018-01-03",
+            "exit_date": "2018-08-02",
+            "pnl_usd": 18078.0,
+            "r_mult": 10.01
+          },
+          {
+            "symbol": "TTWO",
+            "entry_date": "2017-04-20",
+            "exit_date": "2017-12-20",
+            "pnl_usd": 13738.0,
+            "r_mult": 15.58
+          },
+          {
+            "symbol": "ILMN",
+            "entry_date": "2013-11-22",
+            "exit_date": "2014-04-01",
+            "pnl_usd": 7854.0,
+            "r_mult": 6.96
+          }
+        ]
+      }
+    },
+    "W1_Weekly_Base_Close": {
+      "years": 8.19,
+      "cagr_pct": 11.85,
+      "max_dd_pct": -17.62,
+      "sharpe": 0.95,
+      "calmar": 0.67,
+      "trades": 197,
+      "win_rate_pct": 42.1,
+      "pf": 1.95,
+      "pf_ex_top3": 1.56,
+      "avg_r": 0.61,
+      "by_track": {
+        "Base": {
+          "trades": 34,
+          "win_rate_pct": 29.4,
+          "pf": 1.45,
+          "avg_r": 0.14,
+          "net_pnl": 10674.0
+        },
+        "B1": {
+          "trades": 157,
+          "win_rate_pct": 44.6,
+          "pf": 2.11,
+          "avg_r": 0.73,
+          "net_pnl": 109491.0
+        },
+        "O1": {
+          "trades": 6,
+          "win_rate_pct": 50.0,
+          "pf": 0.55,
+          "avg_r": 0.03,
+          "net_pnl": -1183.0
+        }
+      },
+      "b1_audit": {
+        "pf_all": 2.11,
+        "pf_ex_top3": 1.61,
+        "top3_gross_share_pct": 23.8,
+        "top3_trades": [
+          {
+            "symbol": "NFLX",
+            "entry_date": "2018-01-02",
+            "exit_date": "2018-08-02",
+            "pnl_usd": 19963.0,
+            "r_mult": 10.08
+          },
+          {
+            "symbol": "ALGN",
+            "entry_date": "2017-04-20",
+            "exit_date": "2017-12-27",
+            "pnl_usd": 19864.0,
+            "r_mult": 20.18
+          },
+          {
+            "symbol": "ILMN",
+            "entry_date": "2013-06-25",
+            "exit_date": "2014-04-01",
+            "pnl_usd": 9659.0,
+            "r_mult": 12.74
+          }
+        ]
+      }
+    },
+    "W2_Weekly_DualGate_Close": {
+      "years": 8.19,
+      "cagr_pct": 9.5,
+      "max_dd_pct": -12.79,
+      "sharpe": 0.83,
+      "calmar": 0.74,
+      "trades": 175,
+      "win_rate_pct": 40.6,
+      "pf": 1.63,
+      "pf_ex_top3": 1.26,
+      "avg_r": 0.54,
+      "by_track": {
+        "Base": {
+          "trades": 38,
+          "win_rate_pct": 42.1,
+          "pf": 1.62,
+          "avg_r": 0.55,
+          "net_pnl": 14403.0
+        },
+        "B1": {
+          "trades": 126,
+          "win_rate_pct": 38.9,
+          "pf": 1.57,
+          "avg_r": 0.5,
+          "net_pnl": 56754.0
+        },
+        "O1": {
+          "trades": 11,
+          "win_rate_pct": 54.5,
+          "pf": 3.14,
+          "avg_r": 0.99,
+          "net_pnl": 8588.0
+        }
+      },
+      "b1_audit": {
+        "pf_all": 1.57,
+        "pf_ex_top3": 1.1,
+        "top3_gross_share_pct": 30.3,
+        "top3_trades": [
+          {
+            "symbol": "ALGN",
+            "entry_date": "2017-04-24",
+            "exit_date": "2017-12-27",
+            "pnl_usd": 20015.0,
+            "r_mult": 19.26
+          },
+          {
+            "symbol": "NFLX",
+            "entry_date": "2018-01-02",
+            "exit_date": "2018-08-02",
+            "pnl_usd": 18689.0,
+            "r_mult": 10.08
+          },
+          {
+            "symbol": "DXCM",
+            "entry_date": "2018-06-01",
+            "exit_date": "2018-10-11",
+            "pnl_usd": 8473.0,
+            "r_mult": 4.35
+          }
+        ]
+      }
+    },
+    "W3_Weekly_Base_NextOpen": {
+      "years": 8.19,
+      "cagr_pct": 11.94,
+      "max_dd_pct": -15.46,
+      "sharpe": 0.96,
+      "calmar": 0.77,
+      "trades": 191,
+      "win_rate_pct": 44.0,
+      "pf": 2.02,
+      "pf_ex_top3": 1.61,
+      "avg_r": 0.65,
+      "by_track": {
+        "Base": {
+          "trades": 32,
+          "win_rate_pct": 34.4,
+          "pf": 2.22,
+          "avg_r": 0.33,
+          "net_pnl": 23903.0
+        },
+        "B1": {
+          "trades": 152,
+          "win_rate_pct": 45.4,
+          "pf": 2.01,
+          "avg_r": 0.74,
+          "net_pnl": 98326.0
+        },
+        "O1": {
+          "trades": 7,
+          "win_rate_pct": 57.1,
+          "pf": 0.97,
+          "avg_r": 0.36,
+          "net_pnl": -87.0
+        }
+      },
+      "b1_audit": {
+        "pf_all": 2.01,
+        "pf_ex_top3": 1.51,
+        "top3_gross_share_pct": 25.2,
+        "top3_trades": [
+          {
+            "symbol": "ALGN",
+            "entry_date": "2017-04-21",
+            "exit_date": "2017-12-27",
+            "pnl_usd": 20250.0,
+            "r_mult": 20.13
+          },
+          {
+            "symbol": "NFLX",
+            "entry_date": "2018-01-03",
+            "exit_date": "2018-08-02",
+            "pnl_usd": 19016.0,
+            "r_mult": 10.01
+          },
+          {
+            "symbol": "ZION",
+            "entry_date": "2016-08-29",
+            "exit_date": "2017-02-13",
+            "pnl_usd": 9906.0,
+            "r_mult": 7.83
+          }
+        ]
+      }
+    },
+    "W4_Weekly_DualGate_NextOpen": {
+      "years": 8.19,
+      "cagr_pct": 8.66,
+      "max_dd_pct": -12.78,
+      "sharpe": 0.77,
+      "calmar": 0.68,
+      "trades": 172,
+      "win_rate_pct": 41.3,
+      "pf": 1.57,
+      "pf_ex_top3": 1.2,
+      "avg_r": 0.53,
+      "by_track": {
+        "Base": {
+          "trades": 36,
+          "win_rate_pct": 44.4,
+          "pf": 1.66,
+          "avg_r": 0.62,
+          "net_pnl": 14465.0
+        },
+        "B1": {
+          "trades": 125,
+          "win_rate_pct": 39.2,
+          "pf": 1.57,
+          "avg_r": 0.52,
+          "net_pnl": 54360.0
+        },
+        "O1": {
+          "trades": 11,
+          "win_rate_pct": 54.5,
+          "pf": 1.28,
+          "avg_r": 0.41,
+          "net_pnl": 1238.0
+        }
+      },
+      "b1_audit": {
+        "pf_all": 1.57,
+        "pf_ex_top3": 1.09,
+        "top3_gross_share_pct": 30.3,
+        "top3_trades": [
+          {
+            "symbol": "ALGN",
+            "entry_date": "2017-04-25",
+            "exit_date": "2017-12-27",
+            "pnl_usd": 19068.0,
+            "r_mult": 19.06
+          },
+          {
+            "symbol": "NFLX",
+            "entry_date": "2018-01-03",
+            "exit_date": "2018-08-02",
+            "pnl_usd": 17964.0,
+            "r_mult": 10.01
+          },
+          {
+            "symbol": "DXCM",
+            "entry_date": "2018-06-04",
+            "exit_date": "2018-10-11",
+            "pnl_usd": 8368.0,
+            "r_mult": 4.42
+          }
+        ]
+      }
+    },
+    "S1_Monthly_Base_IdleSPY_T1": {
+      "years": 8.19,
+      "cagr_pct": 13.94,
+      "max_dd_pct": -24.66,
+      "sharpe": 0.95,
+      "calmar": 0.57,
+      "trades": 214,
+      "win_rate_pct": 42.1,
+      "pf": 1.72,
+      "pf_ex_top3": 1.36,
+      "avg_r": 0.42,
+      "by_track": {
+        "Base": {
+          "trades": 29,
+          "win_rate_pct": 31.0,
+          "pf": 1.52,
+          "avg_r": 0.38,
+          "net_pnl": 13031.0
+        },
+        "B1": {
+          "trades": 126,
+          "win_rate_pct": 41.3,
+          "pf": 1.85,
+          "avg_r": 0.52,
+          "net_pnl": 70454.0
+        },
+        "O1": {
+          "trades": 59,
+          "win_rate_pct": 49.2,
+          "pf": 1.33,
+          "avg_r": 0.21,
+          "net_pnl": 5201.0
+        }
+      },
+      "b1_audit": {
+        "pf_all": 1.85,
+        "pf_ex_top3": 1.32,
+        "top3_gross_share_pct": 28.5,
+        "top3_trades": [
+          {
+            "symbol": "NFLX",
+            "entry_date": "2018-01-03",
+            "exit_date": "2018-08-02",
+            "pnl_usd": 20281.0,
+            "r_mult": 10.01
+          },
+          {
+            "symbol": "TTWO",
+            "entry_date": "2017-04-20",
+            "exit_date": "2017-12-20",
+            "pnl_usd": 13786.0,
+            "r_mult": 15.58
+          },
+          {
+            "symbol": "ILMN",
+            "entry_date": "2013-06-26",
+            "exit_date": "2014-04-01",
+            "pnl_usd": 9609.0,
+            "r_mult": 12.57
+          }
+        ]
+      }
+    },
+    "S2_Monthly_DualGate_IdleSPY_T1": {
+      "years": 8.19,
+      "cagr_pct": 12.88,
+      "max_dd_pct": -22.05,
+      "sharpe": 0.9,
+      "calmar": 0.58,
+      "trades": 199,
+      "win_rate_pct": 41.2,
+      "pf": 1.47,
+      "pf_ex_top3": 1.12,
+      "avg_r": 0.43,
+      "by_track": {
+        "Base": {
+          "trades": 12,
+          "win_rate_pct": 25.0,
+          "pf": 0.31,
+          "avg_r": -0.4,
+          "net_pnl": -8088.0
+        },
+        "B1": {
+          "trades": 94,
+          "win_rate_pct": 42.6,
+          "pf": 1.64,
+          "avg_r": 0.66,
+          "net_pnl": 50713.0
+        },
+        "O1": {
+          "trades": 93,
+          "win_rate_pct": 41.9,
+          "pf": 1.45,
+          "avg_r": 0.31,
+          "net_pnl": 16055.0
+        }
+      },
+      "b1_audit": {
+        "pf_all": 1.64,
+        "pf_ex_top3": 1.09,
+        "top3_gross_share_pct": 33.7,
+        "top3_trades": [
+          {
+            "symbol": "NFLX",
+            "entry_date": "2018-01-03",
+            "exit_date": "2018-08-02",
+            "pnl_usd": 20679.0,
+            "r_mult": 10.01
+          },
+          {
+            "symbol": "TTWO",
+            "entry_date": "2017-04-20",
+            "exit_date": "2017-12-20",
+            "pnl_usd": 14887.0,
+            "r_mult": 15.58
+          },
+          {
+            "symbol": "WYNN",
+            "entry_date": "2013-09-11",
+            "exit_date": "2014-04-08",
+            "pnl_usd": 8070.0,
+            "r_mult": 8.21
+          }
+        ]
+      }
+    }
+  },
+  "OOS_2021_2026": {
+    "M1_Monthly_Base_Close": {
+      "years": 5.95,
+      "cagr_pct": 9.75,
+      "max_dd_pct": -14.08,
+      "sharpe": 0.8,
+      "calmar": 0.69,
+      "trades": 171,
+      "win_rate_pct": 39.8,
+      "pf": 1.8,
+      "pf_ex_top3": 1.22,
+      "avg_r": 0.49,
+      "by_track": {
+        "Base": {
+          "trades": 31,
+          "win_rate_pct": 38.7,
+          "pf": 3.25,
+          "avg_r": 0.93,
+          "net_pnl": 32375.0
+        },
+        "B1": {
+          "trades": 73,
+          "win_rate_pct": 37.0,
+          "pf": 1.27,
+          "avg_r": 0.21,
+          "net_pnl": 11870.0
+        },
+        "O1": {
+          "trades": 67,
+          "win_rate_pct": 43.3,
+          "pf": 1.93,
+          "avg_r": 0.58,
+          "net_pnl": 14717.0
+        }
+      },
+      "b1_audit": {
+        "pf_all": 1.27,
+        "pf_ex_top3": 0.64,
+        "top3_gross_share_pct": 49.6,
+        "top3_trades": [
+          {
+            "symbol": "STX",
+            "entry_date": "2025-07-31",
+            "exit_date": "2026-03-26",
+            "pnl_usd": 16895.0,
+            "r_mult": 14.58
+          },
+          {
+            "symbol": "CRWD",
+            "entry_date": "2023-10-06",
+            "exit_date": "2024-04-15",
+            "pnl_usd": 6065.0,
+            "r_mult": 6.97
+          },
+          {
+            "symbol": "DE",
+            "entry_date": "2021-01-05",
+            "exit_date": "2021-05-26",
+            "pnl_usd": 4526.0,
+            "r_mult": 4.86
+          }
+        ]
+      }
+    },
+    "M2_Monthly_DualGate_Close": {
+      "years": 5.95,
+      "cagr_pct": 3.71,
+      "max_dd_pct": -15.13,
+      "sharpe": 0.42,
+      "calmar": 0.25,
+      "trades": 176,
+      "win_rate_pct": 38.1,
+      "pf": 1.16,
+      "pf_ex_top3": 0.95,
+      "avg_r": 0.21,
+      "by_track": {
+        "Base": {
+          "trades": 26,
+          "win_rate_pct": 19.2,
+          "pf": 0.26,
+          "avg_r": -0.4,
+          "net_pnl": -10832.0
+        },
+        "B1": {
+          "trades": 46,
+          "win_rate_pct": 39.1,
+          "pf": 1.24,
+          "avg_r": 0.16,
+          "net_pnl": 6494.0
+        },
+        "O1": {
+          "trades": 104,
+          "win_rate_pct": 42.3,
+          "pf": 1.59,
+          "avg_r": 0.38,
+          "net_pnl": 15092.0
+        }
+      },
+      "b1_audit": {
+        "pf_all": 1.24,
+        "pf_ex_top3": 0.73,
+        "top3_gross_share_pct": 41.4,
+        "top3_trades": [
+          {
+            "symbol": "AXON",
+            "entry_date": "2024-09-12",
+            "exit_date": "2025-01-16",
+            "pnl_usd": 6424.0,
+            "r_mult": 6.31
+          },
+          {
+            "symbol": "BNY",
+            "entry_date": "2025-07-14",
+            "exit_date": "2026-03-09",
+            "pnl_usd": 3914.0,
+            "r_mult": 4.76
+          },
+          {
+            "symbol": "FOXA",
+            "entry_date": "2024-09-24",
+            "exit_date": "2025-04-03",
+            "pnl_usd": 3676.0,
+            "r_mult": 4.21
+          }
+        ]
+      }
+    },
+    "M3_Monthly_Base_NextOpen": {
+      "years": 5.95,
+      "cagr_pct": 6.16,
+      "max_dd_pct": -15.42,
+      "sharpe": 0.57,
+      "calmar": 0.4,
+      "trades": 171,
+      "win_rate_pct": 40.4,
+      "pf": 1.47,
+      "pf_ex_top3": 1.06,
+      "avg_r": 0.34,
+      "by_track": {
+        "Base": {
+          "trades": 30,
+          "win_rate_pct": 33.3,
+          "pf": 1.09,
+          "avg_r": 0.04,
+          "net_pnl": 1366.0
+        },
+        "B1": {
+          "trades": 75,
+          "win_rate_pct": 40.0,
+          "pf": 1.49,
+          "avg_r": 0.26,
+          "net_pnl": 20262.0
+        },
+        "O1": {
+          "trades": 66,
+          "win_rate_pct": 43.9,
+          "pf": 1.81,
+          "avg_r": 0.56,
+          "net_pnl": 11047.0
+        }
+      },
+      "b1_audit": {
+        "pf_all": 1.49,
+        "pf_ex_top3": 0.8,
+        "top3_gross_share_pct": 46.4,
+        "top3_trades": [
+          {
+            "symbol": "STX",
+            "entry_date": "2025-08-01",
+            "exit_date": "2026-03-26",
+            "pnl_usd": 16492.0,
+            "r_mult": 14.82
+          },
+          {
+            "symbol": "ATI",
+            "entry_date": "2026-02-04",
+            "exit_date": "2026-09-18",
+            "pnl_usd": 6364.0,
+            "r_mult": 4.72
+          },
+          {
+            "symbol": "CRWD",
+            "entry_date": "2023-10-09",
+            "exit_date": "2024-04-15",
+            "pnl_usd": 5921.0,
+            "r_mult": 6.98
+          }
+        ]
+      }
+    },
+    "M4_Monthly_DualGate_NextOpen": {
+      "years": 5.95,
+      "cagr_pct": 2.88,
+      "max_dd_pct": -13.33,
+      "sharpe": 0.35,
+      "calmar": 0.22,
+      "trades": 173,
+      "win_rate_pct": 37.6,
+      "pf": 1.1,
+      "pf_ex_top3": 0.88,
+      "avg_r": 0.21,
+      "by_track": {
+        "Base": {
+          "trades": 28,
+          "win_rate_pct": 21.4,
+          "pf": 0.45,
+          "avg_r": -0.36,
+          "net_pnl": -9245.0
+        },
+        "B1": {
+          "trades": 46,
+          "win_rate_pct": 37.0,
+          "pf": 0.96,
+          "avg_r": 0.01,
+          "net_pnl": -1229.0
+        },
+        "O1": {
+          "trades": 99,
+          "win_rate_pct": 42.4,
+          "pf": 1.75,
+          "avg_r": 0.45,
+          "net_pnl": 16954.0
+        }
+      },
+      "b1_audit": {
+        "pf_all": 0.96,
+        "pf_ex_top3": 0.46,
+        "top3_gross_share_pct": 52.3,
+        "top3_trades": [
+          {
+            "symbol": "AXON",
+            "entry_date": "2024-09-13",
+            "exit_date": "2025-01-16",
+            "pnl_usd": 6877.0,
+            "r_mult": 6.35
+          },
+          {
+            "symbol": "BNY",
+            "entry_date": "2025-07-15",
+            "exit_date": "2026-03-09",
+            "pnl_usd": 4308.0,
+            "r_mult": 5.1
+          },
+          {
+            "symbol": "PWR",
+            "entry_date": "2021-01-07",
+            "exit_date": "2021-06-08",
+            "pnl_usd": 2887.0,
+            "r_mult": 2.86
+          }
+        ]
+      }
+    },
+    "W1_Weekly_Base_Close": {
+      "years": 5.95,
+      "cagr_pct": 4.57,
+      "max_dd_pct": -15.26,
+      "sharpe": 0.45,
+      "calmar": 0.3,
+      "trades": 168,
+      "win_rate_pct": 35.7,
+      "pf": 1.22,
+      "pf_ex_top3": 1.01,
+      "avg_r": 0.26,
+      "by_track": {
+        "Base": {
+          "trades": 51,
+          "win_rate_pct": 31.4,
+          "pf": 1.08,
+          "avg_r": 0.22,
+          "net_pnl": 2238.0
+        },
+        "B1": {
+          "trades": 97,
+          "win_rate_pct": 36.1,
+          "pf": 1.2,
+          "avg_r": 0.13,
+          "net_pnl": 10253.0
+        },
+        "O1": {
+          "trades": 20,
+          "win_rate_pct": 45.0,
+          "pf": 2.45,
+          "avg_r": 0.97,
+          "net_pnl": 5386.0
+        }
+      },
+      "b1_audit": {
+        "pf_all": 1.2,
+        "pf_ex_top3": 0.92,
+        "top3_gross_share_pct": 23.4,
+        "top3_trades": [
+          {
+            "symbol": "CRWD",
+            "entry_date": "2023-10-06",
+            "exit_date": "2024-04-15",
+            "pnl_usd": 5912.0,
+            "r_mult": 6.97
+          },
+          {
+            "symbol": "DE",
+            "entry_date": "2021-01-05",
+            "exit_date": "2021-05-26",
+            "pnl_usd": 4526.0,
+            "r_mult": 4.86
+          },
+          {
+            "symbol": "BNY",
+            "entry_date": "2025-07-14",
+            "exit_date": "2026-03-09",
+            "pnl_usd": 3935.0,
+            "r_mult": 4.76
+          }
+        ]
+      }
+    },
+    "W2_Weekly_DualGate_Close": {
+      "years": 5.95,
+      "cagr_pct": 5.84,
+      "max_dd_pct": -11.86,
+      "sharpe": 0.56,
+      "calmar": 0.49,
+      "trades": 140,
+      "win_rate_pct": 39.3,
+      "pf": 1.38,
+      "pf_ex_top3": 1.09,
+      "avg_r": 0.3,
+      "by_track": {
+        "Base": {
+          "trades": 38,
+          "win_rate_pct": 34.2,
+          "pf": 1.44,
+          "avg_r": 0.23,
+          "net_pnl": 8078.0
+        },
+        "B1": {
+          "trades": 72,
+          "win_rate_pct": 38.9,
+          "pf": 1.28,
+          "avg_r": 0.16,
+          "net_pnl": 13000.0
+        },
+        "O1": {
+          "trades": 30,
+          "win_rate_pct": 46.7,
+          "pf": 1.94,
+          "avg_r": 0.72,
+          "net_pnl": 6254.0
+        }
+      },
+      "b1_audit": {
+        "pf_all": 1.28,
+        "pf_ex_top3": 0.88,
+        "top3_gross_share_pct": 31.3,
+        "top3_trades": [
+          {
+            "symbol": "DELL",
+            "entry_date": "2024-02-22",
+            "exit_date": "2024-07-05",
+            "pnl_usd": 7685.0,
+            "r_mult": 6.33
+          },
+          {
+            "symbol": "APH",
+            "entry_date": "2025-06-24",
+            "exit_date": "2025-12-30",
+            "pnl_usd": 6278.0,
+            "r_mult": 7.27
+          },
+          {
+            "symbol": "GE",
+            "entry_date": "2023-03-03",
+            "exit_date": "2023-09-29",
+            "pnl_usd": 4529.0,
+            "r_mult": 4.15
+          }
+        ]
+      }
+    },
+    "W3_Weekly_Base_NextOpen": {
+      "years": 5.95,
+      "cagr_pct": 2.83,
+      "max_dd_pct": -17.96,
+      "sharpe": 0.3,
+      "calmar": 0.16,
+      "trades": 174,
+      "win_rate_pct": 35.6,
+      "pf": 1.08,
+      "pf_ex_top3": 0.88,
+      "avg_r": 0.18,
+      "by_track": {
+        "Base": {
+          "trades": 52,
+          "win_rate_pct": 28.8,
+          "pf": 0.8,
+          "avg_r": 0.01,
+          "net_pnl": -5878.0
+        },
+        "B1": {
+          "trades": 100,
+          "win_rate_pct": 36.0,
+          "pf": 1.13,
+          "avg_r": 0.11,
+          "net_pnl": 7078.0
+        },
+        "O1": {
+          "trades": 22,
+          "win_rate_pct": 50.0,
+          "pf": 2.47,
+          "avg_r": 0.9,
+          "net_pnl": 5546.0
+        }
+      },
+      "b1_audit": {
+        "pf_all": 1.13,
+        "pf_ex_top3": 0.86,
+        "top3_gross_share_pct": 23.7,
+        "top3_trades": [
+          {
+            "symbol": "CRWD",
+            "entry_date": "2023-10-09",
+            "exit_date": "2024-04-15",
+            "pnl_usd": 5798.0,
+            "r_mult": 6.98
+          },
+          {
+            "symbol": "DE",
+            "entry_date": "2021-01-06",
+            "exit_date": "2021-05-26",
+            "pnl_usd": 4487.0,
+            "r_mult": 4.82
+          },
+          {
+            "symbol": "BNY",
+            "entry_date": "2025-07-15",
+            "exit_date": "2026-03-09",
+            "pnl_usd": 4129.0,
+            "r_mult": 5.1
+          }
+        ]
+      }
+    },
+    "W4_Weekly_DualGate_NextOpen": {
+      "years": 5.95,
+      "cagr_pct": 5.81,
+      "max_dd_pct": -12.01,
+      "sharpe": 0.56,
+      "calmar": 0.48,
+      "trades": 138,
+      "win_rate_pct": 40.6,
+      "pf": 1.4,
+      "pf_ex_top3": 1.1,
+      "avg_r": 0.28,
+      "by_track": {
+        "Base": {
+          "trades": 39,
+          "win_rate_pct": 35.9,
+          "pf": 1.29,
+          "avg_r": 0.06,
+          "net_pnl": 5310.0
+        },
+        "B1": {
+          "trades": 69,
+          "win_rate_pct": 40.6,
+          "pf": 1.37,
+          "avg_r": 0.22,
+          "net_pnl": 15775.0
+        },
+        "O1": {
+          "trades": 30,
+          "win_rate_pct": 46.7,
+          "pf": 1.93,
+          "avg_r": 0.7,
+          "net_pnl": 6176.0
+        }
+      },
+      "b1_audit": {
+        "pf_all": 1.37,
+        "pf_ex_top3": 0.94,
+        "top3_gross_share_pct": 31.5,
+        "top3_trades": [
+          {
+            "symbol": "DELL",
+            "entry_date": "2024-02-23",
+            "exit_date": "2024-07-05",
+            "pnl_usd": 7447.0,
+            "r_mult": 6.17
+          },
+          {
+            "symbol": "APH",
+            "entry_date": "2025-06-25",
+            "exit_date": "2025-12-30",
+            "pnl_usd": 6147.0,
+            "r_mult": 7.21
+          },
+          {
+            "symbol": "BNY",
+            "entry_date": "2025-07-15",
+            "exit_date": "2026-03-09",
+            "pnl_usd": 4757.0,
+            "r_mult": 5.1
+          }
+        ]
+      }
+    },
+    "S1_Monthly_Base_IdleSPY_T1": {
+      "years": 5.95,
+      "cagr_pct": 11.12,
+      "max_dd_pct": -21.4,
+      "sharpe": 0.75,
+      "calmar": 0.52,
+      "trades": 171,
+      "win_rate_pct": 40.4,
+      "pf": 1.45,
+      "pf_ex_top3": 1.03,
+      "avg_r": 0.34,
+      "by_track": {
+        "Base": {
+          "trades": 30,
+          "win_rate_pct": 33.3,
+          "pf": 1.13,
+          "avg_r": 0.04,
+          "net_pnl": 2167.0
+        },
+        "B1": {
+          "trades": 75,
+          "win_rate_pct": 40.0,
+          "pf": 1.47,
+          "avg_r": 0.26,
+          "net_pnl": 22626.0
+        },
+        "O1": {
+          "trades": 66,
+          "win_rate_pct": 43.9,
+          "pf": 1.77,
+          "avg_r": 0.56,
+          "net_pnl": 11908.0
+        }
+      },
+      "b1_audit": {
+        "pf_all": 1.47,
+        "pf_ex_top3": 0.76,
+        "top3_gross_share_pct": 48.4,
+        "top3_trades": [
+          {
+            "symbol": "STX",
+            "entry_date": "2025-08-01",
+            "exit_date": "2026-03-26",
+            "pnl_usd": 20332.0,
+            "r_mult": 14.82
+          },
+          {
+            "symbol": "ATI",
+            "entry_date": "2026-02-04",
+            "exit_date": "2026-09-18",
+            "pnl_usd": 8173.0,
+            "r_mult": 4.72
+          },
+          {
+            "symbol": "CRWD",
+            "entry_date": "2023-10-09",
+            "exit_date": "2024-04-15",
+            "pnl_usd": 5982.0,
+            "r_mult": 6.98
+          }
+        ]
+      }
+    },
+    "S2_Monthly_DualGate_IdleSPY_T1": {
+      "years": 5.95,
+      "cagr_pct": 7.73,
+      "max_dd_pct": -23.26,
+      "sharpe": 0.58,
+      "calmar": 0.33,
+      "trades": 173,
+      "win_rate_pct": 37.6,
+      "pf": 1.04,
+      "pf_ex_top3": 0.82,
+      "avg_r": 0.21,
+      "by_track": {
+        "Base": {
+          "trades": 28,
+          "win_rate_pct": 21.4,
+          "pf": 0.41,
+          "avg_r": -0.36,
+          "net_pnl": -12018.0
+        },
+        "B1": {
+          "trades": 46,
+          "win_rate_pct": 37.0,
+          "pf": 0.9,
+          "avg_r": 0.01,
+          "net_pnl": -3469.0
+        },
+        "O1": {
+          "trades": 99,
+          "win_rate_pct": 42.4,
+          "pf": 1.72,
+          "avg_r": 0.45,
+          "net_pnl": 18323.0
+        }
+      },
+      "b1_audit": {
+        "pf_all": 0.9,
+        "pf_ex_top3": 0.41,
+        "top3_gross_share_pct": 54.1,
+        "top3_trades": [
+          {
+            "symbol": "AXON",
+            "entry_date": "2024-09-13",
+            "exit_date": "2025-01-16",
+            "pnl_usd": 8091.0,
+            "r_mult": 6.35
+          },
+          {
+            "symbol": "BNY",
+            "entry_date": "2025-07-15",
+            "exit_date": "2026-03-09",
+            "pnl_usd": 5273.0,
+            "r_mult": 5.1
+          },
+          {
+            "symbol": "APA",
+            "entry_date": "2026-02-19",
+            "exit_date": "2026-05-22",
+            "pnl_usd": 3289.0,
+            "r_mult": 2.82
+          }
+        ]
+      }
+    }
+  }
+}
