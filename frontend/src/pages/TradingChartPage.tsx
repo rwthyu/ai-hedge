@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   createChart,
   createSeriesMarkers,
@@ -526,12 +526,12 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
   // Customer-selectable Overlays & Sub-Indicators (persisted to localStorage)
   const [activeOverlays, setActiveOverlays] = useState<OverlayKey[]>(() => {
     try {
-      const saved = localStorage.getItem('tv_overlays_v2');
+      const saved = localStorage.getItem('tv_overlays_v3');
       if (saved) return JSON.parse(saved);
     } catch {
       // ignore
     }
-    return ['MONTHLY_TREND', 'MA20', 'MA50', 'VOLUME'];
+    return ['MONTHLY_TREND', 'MA5', 'MA20', 'MA50', 'BOLL', 'VOLUME'];
   });
 
   const [selectedTrade, setSelectedTrade] = useState<any | null>(null);
@@ -548,7 +548,7 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
 
   useEffect(() => {
     try {
-      localStorage.setItem('tv_overlays_v2', JSON.stringify(activeOverlays));
+      localStorage.setItem('tv_overlays_v3', JSON.stringify(activeOverlays));
     } catch {
       // ignore
     }
@@ -562,9 +562,89 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
     }
   }, [activeSubs]);
 
-  const toggleOverlay = (k: OverlayKey) => {
+    const toggleOverlay = (k: OverlayKey) => {
     setActiveOverlays((prev) => (prev.includes(k) ? prev.filter((x) => x !== k) : [...prev, k]));
   };
+
+  const buyPointMetrics = useMemo(() => {
+    const candles = chartPayload?.candles || [];
+    if (candles.length < 25) return null;
+    const last = candles[candles.length - 1];
+    const prev20 = candles.slice(-21, -1);
+    const prevHigh20 = Math.max(...prev20.map((c: any) => Number(c.high)).filter(Number.isFinite));
+    const close = Number(last.close);
+    const ma5 = Number(last.ma5);
+    const ma20 = Number(last.ma20);
+    const ma50 = Number(last.ma50);
+    const atr14 = Number(last.atr14);
+
+    // 120-bar BB width percentile
+    const widths: number[] = [];
+    for (const c of candles.slice(-120)) {
+      const u = Number(c.boll_upper);
+      const l = Number(c.boll_lower);
+      const m = Number(c.boll_mid);
+      if (Number.isFinite(u) && Number.isFinite(l) && Number.isFinite(m) && m > 0) {
+        widths.push((u - l) / m);
+      }
+    }
+    const lastBbWidth =
+      Number.isFinite(Number(last.boll_upper)) &&
+      Number.isFinite(Number(last.boll_lower)) &&
+      Number.isFinite(Number(last.boll_mid)) &&
+      Number(last.boll_mid) > 0
+        ? (Number(last.boll_upper) - Number(last.boll_lower)) / Number(last.boll_mid)
+        : null;
+    let bbPctRank: number | null = null;
+    let bbSqueezeOk = false;
+    if (lastBbWidth !== null && widths.length >= 20) {
+      const sortedW = [...widths].sort((a, b) => a - b);
+      const q40 = sortedW[Math.floor(sortedW.length * 0.4)];
+      const leCount = sortedW.filter((w) => w <= lastBbWidth).length;
+      bbPctRank = Math.round((leCount / sortedW.length) * 100);
+      bbSqueezeOk = lastBbWidth <= q40;
+    }
+
+    // 20-bar average volume & RVOL
+    const vols = candles
+      .slice(-20)
+      .map((c: any) => Number(c.volume))
+      .filter((v: number) => Number.isFinite(v) && v >= 0);
+    const avgVol20 = vols.length > 0 ? vols.reduce((a: number, b: number) => a + b, 0) / vols.length : 0;
+    const rvol = avgVol20 > 0 && Number.isFinite(Number(last.volume)) ? Number(last.volume) / avgVol20 : 1.0;
+    const rvolOk = rvol >= 1.2;
+
+    const breakoutOk = Number.isFinite(prevHigh20) && close > prevHigh20;
+    const gapToBreakPct = Number.isFinite(prevHigh20) && prevHigh20 > 0 ? (close / prevHigh20 - 1) * 100 : 0;
+    const dist20Pct = Number.isFinite(ma20) && ma20 > 0 ? (close / ma20 - 1) * 100 : 0;
+    const dist20Ok = dist20Pct <= 7.0;
+    const trendOk = Number.isFinite(ma50) && close > ma50;
+    const ma5AboveMa20 = Number.isFinite(ma5) && Number.isFinite(ma20) && ma5 >= ma20;
+
+    const stop3Atr = Number.isFinite(atr14) && atr14 > 0 ? close - 3 * atr14 : null;
+    const stopPct = stop3Atr !== null && close > 0 ? ((close - stop3Atr) / close) * 100 : null;
+
+    const passedCount = [bbSqueezeOk, breakoutOk, rvolOk, dist20Ok, trendOk].filter(Boolean).length;
+    const b1Ready = passedCount === 5;
+
+    return {
+      prevHigh20,
+      breakoutOk,
+      gapToBreakPct,
+      bbPctRank,
+      bbSqueezeOk,
+      rvol,
+      rvolOk,
+      dist20Pct,
+      dist20Ok,
+      trendOk,
+      ma5AboveMa20,
+      stop3Atr,
+      stopPct,
+      passedCount,
+      b1Ready,
+    };
+  }, [chartPayload]);
 
   const toggleSub = (k: SubIndicatorKey) => {
     setActiveSubs((prev) => (prev.includes(k) ? prev.filter((x) => x !== k) : [...prev, k]));
@@ -955,12 +1035,62 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
     }
 
     if (activeOverlays.includes('BOLL')) {
-      const up = mainChart.addSeries(LineSeries, { color: 'rgba(96,165,250,0.75)', lineWidth: 1, lineStyle: 2, title: 'BOLL UP' });
-      const mid = mainChart.addSeries(LineSeries, { color: 'rgba(96,165,250,0.45)', lineWidth: 1, title: 'BOLL MID' });
-      const dn = mainChart.addSeries(LineSeries, { color: 'rgba(96,165,250,0.75)', lineWidth: 1, lineStyle: 2, title: 'BOLL DN' });
-      up.setData(candles.map((c: any) => ({ time: c.time as Time, value: c.boll_upper })));
-      mid.setData(candles.map((c: any) => ({ time: c.time as Time, value: c.boll_mid })));
-      dn.setData(candles.map((c: any) => ({ time: c.time as Time, value: c.boll_lower })));
+      const up = mainChart.addSeries(LineSeries, {
+        color: 'rgba(96,165,250,0.75)',
+        lineWidth: 1,
+        lineStyle: 2,
+        title: 'BOLL UP',
+        priceLineVisible: false,
+        lastValueVisible: false,
+      });
+      const mid = mainChart.addSeries(LineSeries, {
+        color: 'rgba(96,165,250,0.45)',
+        lineWidth: 1,
+        title: 'BOLL MID',
+        priceLineVisible: false,
+        lastValueVisible: false,
+      });
+      const dn = mainChart.addSeries(LineSeries, {
+        color: 'rgba(96,165,250,0.75)',
+        lineWidth: 1,
+        lineStyle: 2,
+        title: 'BOLL DN',
+        priceLineVisible: false,
+        lastValueVisible: false,
+      });
+      up.setData(
+        candles
+          .filter((c: any) => Number.isFinite(Number(c.boll_upper)))
+          .map((c: any) => ({ time: c.time as Time, value: Number(c.boll_upper) })),
+      );
+      mid.setData(
+        candles
+          .filter((c: any) => Number.isFinite(Number(c.boll_mid)))
+          .map((c: any) => ({ time: c.time as Time, value: Number(c.boll_mid) })),
+      );
+      dn.setData(
+        candles
+          .filter((c: any) => Number.isFinite(Number(c.boll_lower)))
+          .map((c: any) => ({ time: c.time as Time, value: Number(c.boll_lower) })),
+      );
+      if (candles.length >= 21) {
+        const prevHigh20 = Math.max(
+          ...candles
+            .slice(-21, -1)
+            .map((c: any) => Number(c.high))
+            .filter(Number.isFinite),
+        );
+        if (Number.isFinite(prevHigh20)) {
+          candleSeries.createPriceLine({
+            price: prevHigh20,
+            color: 'rgba(245, 158, 11, 0.8)',
+            lineWidth: 1,
+            lineStyle: 2,
+            axisLabelVisible: true,
+            title: '前20日高',
+          });
+        }
+      }
     }
 
     // 2. Dynamic Customer-Selected Sub-Charts
@@ -2605,6 +2735,75 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
                   </div>
                 );
               })()}
+              {buyPointMetrics && (
+                <div
+                  style={{
+                    display: 'flex',
+                    flexWrap: 'wrap',
+                    alignItems: 'center',
+                    gap: 8,
+                    padding: '6px 10px',
+                    marginBottom: 8,
+                    borderRadius: 6,
+                    border: buyPointMetrics.b1Ready
+                      ? '1px solid rgba(16, 185, 129, 0.45)'
+                      : '1px solid rgba(148, 163, 184, 0.2)',
+                    background: buyPointMetrics.b1Ready
+                      ? 'rgba(16, 185, 129, 0.1)'
+                      : 'rgba(15, 23, 42, 0.55)',
+                    fontSize: 12,
+                  }}
+                >
+                  <span
+                    style={{
+                      fontWeight: 600,
+                      color: buyPointMetrics.b1Ready ? '#34d399' : '#fbbf24',
+                    }}
+                  >
+                    {buyPointMetrics.b1Ready
+                      ? '🚀 B1 买点就绪 (5/5)'
+                      : `👀 B1 监控 (${buyPointMetrics.passedCount}/5)`}
+                  </span>
+                  <span style={{ color: buyPointMetrics.bbSqueezeOk ? '#34d399' : '#94a3b8' }}>
+                    {buyPointMetrics.bbSqueezeOk ? '✓' : '✕'} 布林收口(q40):{' '}
+                    <b>{buyPointMetrics.bbPctRank !== null ? `${buyPointMetrics.bbPctRank}%分位` : '--'}</b>
+                  </span>
+                  <span style={{ color: buyPointMetrics.breakoutOk ? '#34d399' : '#94a3b8' }}>
+                    {buyPointMetrics.breakoutOk ? '✓' : '✕'} 破20日高:{' '}
+                    <b>
+                      ${buyPointMetrics.prevHigh20.toFixed(2)} (
+                      {buyPointMetrics.gapToBreakPct >= 0 ? '+' : ''}
+                      {buyPointMetrics.gapToBreakPct.toFixed(1)}%)
+                    </b>
+                  </span>
+                  <span style={{ color: buyPointMetrics.rvolOk ? '#34d399' : '#94a3b8' }}>
+                    {buyPointMetrics.rvolOk ? '✓' : '✕'} 量比RVOL:{' '}
+                    <b>{buyPointMetrics.rvol.toFixed(2)}x</b>
+                  </span>
+                  <span style={{ color: buyPointMetrics.dist20Ok ? '#34d399' : '#f87171' }}>
+                    {buyPointMetrics.dist20Ok ? '✓' : '✕'} 距MA20:{' '}
+                    <b>
+                      {buyPointMetrics.dist20Pct >= 0 ? '+' : ''}
+                      {buyPointMetrics.dist20Pct.toFixed(1)}%
+                    </b>
+                  </span>
+                  <span style={{ color: buyPointMetrics.trendOk ? '#34d399' : '#f87171' }}>
+                    {buyPointMetrics.trendOk ? '✓' : '✕'}{' '}
+                    <b>
+                      {buyPointMetrics.ma5AboveMa20 ? 'MA5≥MA20' : 'MA5<MA20'} ·{' '}
+                      {buyPointMetrics.trendOk ? '站稳MA50' : '低于MA50'}
+                    </b>
+                  </span>
+                  {buyPointMetrics.stop3Atr !== null && buyPointMetrics.stopPct !== null && (
+                    <span style={{ color: '#f87171', marginLeft: 'auto' }}>
+                      3×ATR止损参考:{' '}
+                      <b>
+                        ${buyPointMetrics.stop3Atr.toFixed(2)} (-{buyPointMetrics.stopPct.toFixed(1)}%)
+                      </b>
+                    </span>
+                  )}
+                </div>
+              )}
               <div ref={mainChartRef} style={{ width: '100%', height: 410 }} />
             </div>
 
