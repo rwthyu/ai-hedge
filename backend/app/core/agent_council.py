@@ -30,6 +30,29 @@ class TickerAnalysisState:
     pattern: PatternMatchResult
     news: list[NewsEvent]
     config: AgentCouncilConfig
+    signal_track: str | None = None
+    open_gap_pct: float | None = None
+
+
+_WEAK_B1_SECTOR_KEYWORDS = ("financial", "energy", "health", "金融", "能源", "医药", "医疗")
+
+
+def _collect_b1_caution_risks(state: TickerAnalysisState) -> list[str]:
+    """Deterministic B1 caution alerts for historically weak B1 sectors and >1.5% opening gaps."""
+    if (state.signal_track or "").strip().upper() != "B1":
+        return []
+    alerts: list[str] = []
+    sec = (state.metadata.sector or "").strip()
+    sec_low = sec.lower()
+    if sec_low and any(kw in sec_low for kw in _WEAK_B1_SECTOR_KEYWORDS):
+        alerts.append(
+            f"⚠️ B1行业警惕：{sec} 属历史 B1 弱势行业（金融/能源/医药样本内外 PF 0.33–0.61），易受事件与宏观反包，建议提高复核门槛"
+        )
+    if state.open_gap_pct is not None and state.open_gap_pct > 0.015:
+        alerts.append(
+            f"⚠️ B1跳空警惕：开盘高开 +{state.open_gap_pct:.1%}（> +1.5%），短线追高易回吐，建议确认量价承接再执行"
+        )
+    return alerts
 
 
 def _stance_from_score(score: float) -> str:
@@ -332,6 +355,8 @@ def _fallback_risk_contrarian(state: TickerAnalysisState) -> AgentVerdict:
         score -= 1.6
         risks.append(f"历史相似形态平均最大回撤 {primary.avg_max_drawdown:.1%} 偏深")
 
+    risks.extend(_collect_b1_caution_risks(state))
+
     final = _clamp_score(score)
     if final <= state.config.risk_veto_threshold:
         veto = True
@@ -410,6 +435,10 @@ def _build_agent_prompt(role: AgentRole, state: TickerAnalysisState) -> tuple[st
         payload = {
             "symbol": state.symbol,
             "asset_type": state.metadata.asset_type,
+            "sector": state.metadata.sector,
+            "signal_track": state.signal_track,
+            "open_gap_pct": round(state.open_gap_pct, 4) if state.open_gap_pct is not None else None,
+            "b1_caution_alerts": _collect_b1_caution_risks(state),
             "days_to_earnings": state.metadata.days_to_earnings,
             "earnings_blackout_days": state.config.earnings_blackout_days,
             "price_context": {
@@ -439,6 +468,10 @@ def _build_agent_prompt(role: AgentRole, state: TickerAnalysisState) -> tuple[st
         payload = {
             "symbol": state.symbol,
             "asset_type": state.metadata.asset_type,
+            "sector": state.metadata.sector,
+            "signal_track": state.signal_track,
+            "open_gap_pct": round(state.open_gap_pct, 4) if state.open_gap_pct is not None else None,
+            "b1_caution_alerts": _collect_b1_caution_risks(state),
             "days_to_earnings": state.metadata.days_to_earnings,
             "earnings_blackout_days": state.config.earnings_blackout_days,
             "atr_pct": state.technical.atr_pct,
@@ -598,6 +631,9 @@ class AgentCouncil:
                     py_floor = _fallback_risk_contrarian(state)
                     verdict.score = min(verdict.score, py_floor.score)
                     verdict.stance = _stance_from_score(verdict.score)
+                    b1_alerts = _collect_b1_caution_risks(state)
+                    if b1_alerts:
+                        verdict.key_risks = list(dict.fromkeys([*b1_alerts, *verdict.key_risks]))
                     if py_floor.veto and not verdict.veto:
                         verdict.veto = True
                         verdict.key_risks = list(dict.fromkeys([*py_floor.key_risks, *verdict.key_risks]))

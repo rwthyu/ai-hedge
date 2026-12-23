@@ -1610,9 +1610,15 @@ async def scan_sp500_ndx100_monthly_trend(
     # Shared 4-School Agent Council evaluation cache (each symbol evaluated at most once)
     eval_cache: dict[str, dict[str, Any]] = {}
 
-    async def _eval_symbol(sym: str, df: pd.DataFrame, m_grade: str) -> dict[str, Any]:
-        if sym in eval_cache:
-            return eval_cache[sym]
+    async def _eval_symbol(
+        sym: str,
+        df: pd.DataFrame,
+        m_grade: str,
+        signal_track: str | None = None,
+    ) -> dict[str, Any]:
+        cache_key = f"{sym}:{signal_track or ''}"
+        if cache_key in eval_cache:
+            return eval_cache[cache_key]
         meta = loader.load_metadata(sym, "stock", df)
         snap = build_technical_snapshot(sym, df, cfg.indicator_filters, benchmark_df=spy_df)
         try:
@@ -1622,7 +1628,19 @@ async def scan_sp500_ndx100_monthly_trend(
                 sym, df, cfg.pattern_matching.model_copy(update={"use_dtw_rerank": False, "window_days": 15})
             )
         news = loader.load_news_events(sym, "stock")
-        state = TickerAnalysisState(sym, meta, snap, pm, news, cfg.agent_council)
+        open_gap_pct: float | None = None
+        if len(df) >= 2 and float(df["close"].iloc[-2]) > 0:
+            open_gap_pct = (float(df["open"].iloc[-1]) / float(df["close"].iloc[-2])) - 1.0
+        state = TickerAnalysisState(
+            sym,
+            meta,
+            snap,
+            pm,
+            news,
+            cfg.agent_council,
+            signal_track=signal_track,
+            open_gap_pct=open_gap_pct,
+        )
         dec = await council.evaluate_ticker(state)
         min_score = min_composite_score if m_grade == "A_M3" else max(2.0, min_composite_score)
         gate_passed = (not dec.veto_reason) and (dec.composite_score >= min_score)
@@ -1639,11 +1657,11 @@ async def scan_sp500_ndx100_monthly_trend(
                 "risk_contrarian": v_map.get("risk_contrarian", 0.0),
             },
             "verdicts": [
-                {"agent_name": v.agent_name, "score": v.score, "stance": v.stance, "risks": v.key_risks[:2]}
+                {"agent_name": v.agent_name, "score": v.score, "stance": v.stance, "risks": v.key_risks[:4]}
                 for v in dec.verdicts
             ],
         }
-        eval_cache[sym] = res
+        eval_cache[cache_key] = res
         return res
 
     # Shortlist Step 1 pool (always include Step 2 match symbols + top RS6M A_M3/B_M4 pool leaders)
@@ -1668,7 +1686,9 @@ async def scan_sp500_ndx100_monthly_trend(
         if mcap_b is not None and mcap_b < 0:
             continue
         p_item["market_cap_b"] = mcap_b or 0.0
-        ev = await _eval_symbol(sym, df, p_item["monthly_grade"])
+        m_cand_pool = match_by_sym.get(sym)
+        pool_track = "B1" if (m_cand_pool or {}).get("signal_group") == "buy_bb_breakout" else None
+        ev = await _eval_symbol(sym, df, p_item["monthly_grade"], signal_track=pool_track)
         p_item["agent_composite_score"] = ev["composite_score"]
         p_item["agent_consensus"] = ev["consensus_label"]
         p_item["agent_veto_reason"] = ev["veto_reason"]
@@ -1737,8 +1757,10 @@ async def scan_sp500_ndx100_monthly_trend(
     final_items: list[dict[str, Any]] = []
     for idx, (cand, df) in enumerate(filtered_matches):
         sym = cand["symbol"]
-        if idx < max_agent_evals or sym in eval_cache:
-            ev = await _eval_symbol(sym, df, cand["monthly_grade"])
+        sig_group = cand.get("signal_group")
+        sig_track = "B1" if sig_group == "buy_bb_breakout" else ("O1" if sig_group == "buy_obos_oversold" else "Base")
+        if idx < max_agent_evals or f"{sym}:{sig_track}" in eval_cache:
+            ev = await _eval_symbol(sym, df, cand["monthly_grade"], signal_track=sig_track)
             cand["agent_composite_score"] = ev["composite_score"]
             cand["agent_consensus"] = ev["consensus_label"]
             cand["agent_veto_reason"] = ev["veto_reason"]

@@ -245,3 +245,40 @@ async def test_hybrid_gemini_role_routing_and_risk_hard_floor():
     assert dec.approved is False
     assert dec.consensus_label == "vetoed"
 
+
+@pytest.mark.asyncio
+async def test_b1_sector_and_gap_caution_alerts():
+    council = AgentCouncil()
+
+    # 1. B1 + weak B1 sector (Financials) -> sector caution alert without hard veto
+    s_fin = _make_state("stock", days_to_earnings=25)
+    s_fin.metadata.sector = "Financials"
+    s_fin.signal_track = "B1"
+    s_fin.open_gap_pct = 0.008
+    dec_fin = await council.evaluate_ticker(s_fin)
+    rc_fin = next(v for v in dec_fin.verdicts if v.agent_name == "risk_contrarian")
+    assert rc_fin.veto is False
+    assert any("B1行业警惕" in r and "Financials" in r for r in rc_fin.key_risks)
+    assert not any("B1跳空警惕" in r for r in rc_fin.key_risks)
+
+    # 2. B1 + >1.5% opening gap -> gap caution alert
+    s_gap = _make_state("stock", days_to_earnings=25)
+    s_gap.metadata.sector = "Information Technology"
+    s_gap.signal_track = "B1"
+    s_gap.open_gap_pct = 0.021
+    dec_gap = await council.evaluate_ticker(s_gap)
+    rc_gap = next(v for v in dec_gap.verdicts if v.agent_name == "risk_contrarian")
+    assert rc_gap.veto is False
+    assert any("B1跳空警惕" in r for r in rc_gap.key_risks)
+    assert not any("B1行业警惕" in r for r in rc_gap.key_risks)
+
+    # 3. Non-B1 ("Base") or healthy IT + <=1.5% gap -> neither B1 alert
+    s_base = _make_state("stock", days_to_earnings=25)
+    s_base.metadata.sector = "Financials"
+    s_base.signal_track = "Base"
+    s_base.open_gap_pct = 0.025
+    dec_base = await council.evaluate_ticker(s_base)
+    rc_base = next(v for v in dec_base.verdicts if v.agent_name == "risk_contrarian")
+    assert not any("B1行业警惕" in r or "B1跳空警惕" in r for r in rc_base.key_risks)
+
+

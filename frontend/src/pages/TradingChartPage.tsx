@@ -624,6 +624,21 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
     const stop3Atr = Number.isFinite(atr14) && atr14 > 0 ? close - 3 * atr14 : null;
     const stopPct = stop3Atr !== null && close > 0 ? ((close - stop3Atr) / close) * 100 : null;
 
+    const prevClose = Number(candles[candles.length - 2].close);
+    const openGapPct =
+      Number.isFinite(prevClose) && prevClose > 0 && Number.isFinite(Number(last.open))
+        ? (Number(last.open) / prevClose - 1) * 100
+        : null;
+    const isBigOpenGap = openGapPct !== null && openGapPct > 1.5;
+
+    const sectorStr = String(
+      chartPayload?.metadata?.sector ||
+        (poolMetaMap[symbol] as any)?.sector ||
+        (poolMetaMap[symbol] as any)?.category ||
+        '',
+    );
+    const isWeakB1Sector = /financial|energy|health|金融|能源|医药|医疗/i.test(sectorStr);
+
     const passedCount = [bbSqueezeOk, breakoutOk, rvolOk, dist20Ok, trendOk].filter(Boolean).length;
     const b1Ready = passedCount === 5;
 
@@ -641,10 +656,14 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
       ma5AboveMa20,
       stop3Atr,
       stopPct,
+      openGapPct,
+      isBigOpenGap,
+      sectorStr,
+      isWeakB1Sector,
       passedCount,
       b1Ready,
     };
-  }, [chartPayload]);
+  }, [chartPayload, poolMetaMap, symbol]);
 
   const toggleSub = (k: SubIndicatorKey) => {
     setActiveSubs((prev) => (prev.includes(k) ? prev.filter((x) => x !== k) : [...prev, k]));
@@ -2794,6 +2813,32 @@ export const TradingChartPage: React.FC<Props> = ({ config, initialSymbol, onSav
                       {buyPointMetrics.trendOk ? '站稳MA50' : '低于MA50'}
                     </b>
                   </span>
+                  {buyPointMetrics.isWeakB1Sector && (
+                    <span
+                      style={{
+                        color: '#fbbf24',
+                        background: 'rgba(245, 158, 11, 0.14)',
+                        border: '1px solid rgba(245, 158, 11, 0.4)',
+                        borderRadius: 4,
+                        padding: '1px 6px',
+                      }}
+                    >
+                      ⚠️ B1弱势行业({buyPointMetrics.sectorStr})
+                    </span>
+                  )}
+                  {buyPointMetrics.isBigOpenGap && buyPointMetrics.openGapPct !== null && (
+                    <span
+                      style={{
+                        color: '#fbbf24',
+                        background: 'rgba(245, 158, 11, 0.14)',
+                        border: '1px solid rgba(245, 158, 11, 0.4)',
+                        borderRadius: 4,
+                        padding: '1px 6px',
+                      }}
+                    >
+                      ⚠️ 开盘高开 +{buyPointMetrics.openGapPct.toFixed(1)}% (&gt;1.5%)
+                    </span>
+                  )}
                   {buyPointMetrics.stop3Atr !== null && buyPointMetrics.stopPct !== null && (
                     <span style={{ color: '#f87171', marginLeft: 'auto' }}>
                       3×ATR止损参考:{' '}
