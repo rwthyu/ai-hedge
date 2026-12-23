@@ -173,6 +173,10 @@ def evaluate_position_lifecycle(
     ma20: float | None = None,
     ma50: float | None = None,
     enable_trend_breakeven: bool = False,
+    enable_trend_partial_tp: bool = False,
+    trend_partial_tp_trigger_r: float = 2.0,
+    trend_partial_tp_fraction: float = 1.0 / 3.0,
+    trend_partial_tp_move_be: bool = True,
 ) -> dict:
     """
     Deterministic 3-stage Stop-Loss / Take-Profit & Risk Lifecycle Evaluator.
@@ -238,9 +242,33 @@ def evaluate_position_lifecycle(
                 )
             return {"position": updated, "actions": actions}
 
-    # Monthly MACD + MA20/50 Trend Style: optional +2.0R breakeven (default off in Champion v2), hold until MA20 < MA50 death cross
+    # Monthly MACD + MA20/50 Trend Style: optional TP8 partial TP (+2R sell 1/3 + BE) or legacy +2.0R BE (both default off in Champion v2), hold until MA20 < MA50 death cross
     if getattr(updated, "strategy_style", "swing_3stage") == "monthly_macd_trend":
-        if enable_trend_breakeven and updated.stage == "initial" and updated.unrealized_r >= timing_cfg.trend_breakeven_trigger_r:
+        if enable_trend_partial_tp and updated.stage == "initial" and updated.unrealized_r >= trend_partial_tp_trigger_r:
+            if updated.qty > 1:
+                sell_qty = min(updated.qty - 1, max(1, int(round(updated.base_qty * trend_partial_tp_fraction))))
+                actions.append(
+                    {
+                        "action": "scale_out",
+                        "qty": sell_qty,
+                        "reason": (
+                            f"月线趋势单浮盈达 +{trend_partial_tp_trigger_r:.1f}R，"
+                            f"分批止盈卖出 {sell_qty} 股（约 {trend_partial_tp_fraction:.0%}）锁利"
+                        ),
+                    }
+                )
+            updated.stage = "scaled_trailing"
+            if trend_partial_tp_move_be:
+                be_stop = round(max(updated.current_stop_price, updated.avg_entry_price), 2)
+                updated.current_stop_price = be_stop
+                actions.append(
+                    {
+                        "action": "update_stop",
+                        "stop_price": be_stop,
+                        "reason": f"分批止盈后，剩余仓位止损自动上移至保本线 (${be_stop:.2f})",
+                    }
+                )
+        elif enable_trend_breakeven and updated.stage == "initial" and updated.unrealized_r >= timing_cfg.trend_breakeven_trigger_r:
             be_stop = round(max(updated.current_stop_price, updated.avg_entry_price), 2)
             updated.stage = "breakeven"
             updated.current_stop_price = be_stop

@@ -1269,6 +1269,113 @@ def test_lifecycle_trend_position_skips_breakeven_when_disabled():
     assert res_be["actions"][0]["stop_price"] == 100.0
 
 
+def test_monthly_macd_trend_partial_tp8_switch():
+    """Verify configurable TP8 partial take-profit switch (+2R sell 1/3 + move stop to BE)."""
+    from app.core.intraday_timing import evaluate_position_lifecycle
+
+    pos = PositionState(
+        symbol="MSFT",
+        asset_type="stock",
+        qty=30,
+        base_qty=30,
+        avg_entry_price=100.0,
+        current_price=122.0,
+        highest_price_since_entry=122.0,
+        initial_stop_price=90.0,
+        current_stop_price=90.0,
+        one_r=10.0,
+        unrealized_pnl=660.0,
+        unrealized_r=2.2,
+        stage="initial",
+        strategy_style="monthly_macd_trend",
+        entry_date="2026-10-01",
+    )
+    meta = AssetMetadata(
+        symbol="MSFT",
+        name="Microsoft Corp",
+        asset_type="stock",
+        market_cap_usd=3e12,
+        avg_daily_volume_20d=30_000_000.0,
+        avg_dollar_volume_20d=3e9,
+        last_close=122.0,
+    )
+    timing_cfg = IntradayTimingConfig(trend_breakeven_trigger_r=2.0, trend_exit_on_ma20_cross_50=True)
+
+    # 1. Switch OFF -> no scale_out and no breakeven move
+    res_off = evaluate_position_lifecycle(
+        pos=pos,
+        current_price=122.0,
+        daily_atr=3.0,
+        metadata=meta,
+        timing_cfg=timing_cfg,
+        ma20=118.0,
+        ma50=110.0,
+        enable_trend_partial_tp=False,
+    )
+    assert res_off["actions"] == []
+    assert res_off["position"].stage == "initial"
+    assert res_off["position"].current_stop_price == 90.0
+
+    # 2. Switch ON (TP8: +2R sell 1/3 + move BE) -> scale_out(10) + update_stop(100.0), stage -> scaled_trailing
+    res_on = evaluate_position_lifecycle(
+        pos=pos,
+        current_price=122.0,
+        daily_atr=3.0,
+        metadata=meta,
+        timing_cfg=timing_cfg,
+        ma20=118.0,
+        ma50=110.0,
+        enable_trend_partial_tp=True,
+        trend_partial_tp_trigger_r=2.0,
+        trend_partial_tp_fraction=0.333,
+        trend_partial_tp_move_be=True,
+    )
+    actions = res_on["actions"]
+    assert len(actions) == 2
+    assert actions[0]["action"] == "scale_out"
+    assert actions[0]["qty"] == 10
+    assert actions[1]["action"] == "update_stop"
+    assert actions[1]["stop_price"] == 100.0
+    assert res_on["position"].stage == "scaled_trailing"
+    assert res_on["position"].current_stop_price == 100.0
+
+    # 3. Idempotent once stage == scaled_trailing: calling again at +2.5R does NOT re-trigger scale_out
+    pos_after = res_on["position"].model_copy(update={"qty": 20})
+    res_again = evaluate_position_lifecycle(
+        pos=pos_after,
+        current_price=125.0,
+        daily_atr=3.0,
+        metadata=meta,
+        timing_cfg=timing_cfg,
+        ma20=119.0,
+        ma50=110.0,
+        enable_trend_partial_tp=True,
+        trend_partial_tp_trigger_r=2.0,
+        trend_partial_tp_fraction=0.333,
+        trend_partial_tp_move_be=True,
+    )
+    assert res_again["actions"] == []
+
+    # 4. With move_be=False -> only scale_out(10), stop stays at 90.0
+    res_no_be = evaluate_position_lifecycle(
+        pos=pos,
+        current_price=122.0,
+        daily_atr=3.0,
+        metadata=meta,
+        timing_cfg=timing_cfg,
+        ma20=118.0,
+        ma50=110.0,
+        enable_trend_partial_tp=True,
+        trend_partial_tp_trigger_r=2.0,
+        trend_partial_tp_fraction=0.333,
+        trend_partial_tp_move_be=False,
+    )
+    assert len(res_no_be["actions"]) == 1
+    assert res_no_be["actions"][0]["action"] == "scale_out"
+    assert res_no_be["actions"][0]["qty"] == 10
+    assert res_no_be["position"].current_stop_price == 90.0
+
+
 
 
 

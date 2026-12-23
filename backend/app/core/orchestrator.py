@@ -367,6 +367,18 @@ class QuantOrchestrator:
                         enable_trend_breakeven=bool(
                             getattr(cfg.champion_tracks, "enable_breakeven_stop", False)
                         ),
+                        enable_trend_partial_tp=bool(
+                            getattr(cfg.champion_tracks, "enable_partial_tp", False)
+                        ),
+                        trend_partial_tp_trigger_r=float(
+                            getattr(cfg.champion_tracks, "partial_tp_trigger_r", 2.0)
+                        ),
+                        trend_partial_tp_fraction=float(
+                            getattr(cfg.champion_tracks, "partial_tp_fraction", 0.333)
+                        ),
+                        trend_partial_tp_move_be=bool(
+                            getattr(cfg.champion_tracks, "partial_tp_move_be", True)
+                        ),
                     )
                     updated_pos = lc["position"]
                     updated_pos.pullback_report = rule_eval.pullback_report

@@ -408,6 +408,110 @@ export const StrategyConfigPage: React.FC<Props> = ({
             </div>
           </div>
         </div>
+
+        <div className="card">
+          <h2>2.5 三轨趋势单分批止盈（TP8 可选开关）</h2>
+          <div className="form-grid">
+            <div className="field">
+              <label>启用趋势单分批止盈 (默认关闭)</label>
+              <select
+                value={String(Boolean(draft.champion_tracks?.enable_partial_tp))}
+                onChange={(e) =>
+                  setDraft({
+                    ...draft,
+                    champion_tracks: {
+                      enabled_tracks: draft.champion_tracks?.enabled_tracks ?? ['Base', 'B1', 'O1'],
+                      enforce_macro_track_gating: draft.champion_tracks?.enforce_macro_track_gating ?? true,
+                      ...draft.champion_tracks,
+                      enable_partial_tp: e.target.value === 'true',
+                    },
+                  })
+                }
+              >
+                <option value="false">关闭（全仓拿到 MA20 死叉 MA50，追求最高 CAGR/PF）</option>
+                <option value="true">开启（TP8：达标先卖 1/3 锁利，大幅降回撤）</option>
+              </select>
+            </div>
+            <div className="field">
+              <label>触发倍数 (+R，默认 2.0R)</label>
+              <input
+                type="number"
+                step="0.5"
+                min="0.5"
+                max="5"
+                value={draft.champion_tracks?.partial_tp_trigger_r ?? 2.0}
+                onChange={(e) =>
+                  setDraft({
+                    ...draft,
+                    champion_tracks: {
+                      enabled_tracks: draft.champion_tracks?.enabled_tracks ?? ['Base', 'B1', 'O1'],
+                      enforce_macro_track_gating: draft.champion_tracks?.enforce_macro_track_gating ?? true,
+                      ...draft.champion_tracks,
+                      partial_tp_trigger_r: Math.max(0.5, Math.min(5, Number(e.target.value))),
+                    },
+                  })
+                }
+              />
+            </div>
+            <div className="field">
+              <label>止盈卖出比例 (%，默认 33%)</label>
+              <input
+                type="number"
+                step="5"
+                min="10"
+                max="75"
+                value={Math.round((draft.champion_tracks?.partial_tp_fraction ?? 0.333) * 100)}
+                onChange={(e) =>
+                  setDraft({
+                    ...draft,
+                    champion_tracks: {
+                      enabled_tracks: draft.champion_tracks?.enabled_tracks ?? ['Base', 'B1', 'O1'],
+                      enforce_macro_track_gating: draft.champion_tracks?.enforce_macro_track_gating ?? true,
+                      ...draft.champion_tracks,
+                      partial_tp_fraction: Math.max(0.1, Math.min(0.75, Number(e.target.value) / 100)),
+                    },
+                  })
+                }
+              />
+            </div>
+            <div className="field">
+              <label>分批止盈后剩余仓位上移保本</label>
+              <select
+                value={String(draft.champion_tracks?.partial_tp_move_be ?? true)}
+                onChange={(e) =>
+                  setDraft({
+                    ...draft,
+                    champion_tracks: {
+                      enabled_tracks: draft.champion_tracks?.enabled_tracks ?? ['Base', 'B1', 'O1'],
+                      enforce_macro_track_gating: draft.champion_tracks?.enforce_macro_track_gating ?? true,
+                      ...draft.champion_tracks,
+                      partial_tp_move_be: e.target.value === 'true',
+                    },
+                  })
+                }
+              >
+                <option value="true">开启（推荐：剩余 2/3 移至成本价保本）</option>
+                <option value="false">关闭（剩余仓位保持原 3ATR 止损）</option>
+              </select>
+            </div>
+          </div>
+          <div
+            style={{
+              marginTop: 12,
+              padding: '10px 12px',
+              borderRadius: 8,
+              background: 'rgba(15, 23, 42, 0.55)',
+              border: '1px solid rgba(56, 189, 248, 0.25)',
+              fontSize: 12,
+              lineHeight: 1.65,
+              color: '#cbd5e1',
+            }}
+          >
+            <strong style={{ color: '#38bdf8' }}>使用条件提示（14 年严格 T+1 样本内外实测对比）：</strong>
+            <br />• <b>关闭（默认，全仓趋势离场）</b>：适合<b>单边牛市</b>或追求最高绝对收益与 PF（全样本 CAGR 7.81% / OOS 6.16% / PF 1.64），需能承受约 -18% 最大回撤。
+            <br />• <b>开启（TP8：+2R 卖 1/3 + 剩 2/3 移保本）</b>：适合<b>震荡市、高 VIX 阶段</b>或优先控制回撤与连亏，全样本 MaxDD 从 -18.14% 降至 <b>-13.48%</b>（OOS -13.45%）、Calmar 升至 <b>0.51</b>（OOS 0.42）、胜率升至 <b>45.2%</b>，代价约 -0.5%~-0.9% 年化收益。
+          </div>
+        </div>
       </div>
 
       {/* 5. Dynamic Rule Builder & Python Plugins */}

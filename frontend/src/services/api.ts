@@ -107,6 +107,11 @@ export interface StrategyConfig {
     enforce_macro_track_gating: boolean;
     macro_macd_timeframe?: 'monthly' | 'weekly';
     min_pattern_winrate_score?: number;
+    enable_breakeven_stop?: boolean;
+    enable_partial_tp?: boolean;
+    partial_tp_trigger_r?: number;
+    partial_tp_fraction?: number;
+    partial_tp_move_be?: boolean;
   };
 }
 
